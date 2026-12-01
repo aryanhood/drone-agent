@@ -1,0 +1,108 @@
+{
+  "info": {
+    "_postman_id": "a7f14b2c-9831-4e7b-b610-91e4f2d1a001",
+    "name": "FlytBase On-Prem X2 — Drone Incident & Flinks API",
+    "description": "Ready-to-import Postman collection for testing inbound SCADA/perimeter Flink webhooks, Spatial RAG false-positive suppression, outbound VMS events, and AI Log Debugging.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:8080"
+    },
+    {
+      "key": "mission_id",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Health & Deployment Status",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/api/v1/health"
+      }
+    },
+    {
+      "name": "2. Flink Inbound — North Gate Breach (Verified Incident)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"source\": \"scada-perimeter\",\n  \"zone_id\": \"north_gate\",\n  \"lat\": 18.5218,\n  \"lon\": 73.8576,\n  \"rule\": \"Detect any unauthorized vehicle or person near the North Perimeter Gate\",\n  \"severity\": \"critical\",\n  \"scenario\": \"north_gate_intrusion\"\n}"
+        },
+        "url": "{{base_url}}/api/v1/flinks/alarm"
+      }
+    },
+    {
+      "name": "3. Flink Inbound — Steam Vent Run 1 (Alerts First Time)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"source\": \"scada-thermal\",\n  \"zone_id\": \"sector_b_refinery\",\n  \"lat\": 18.5194,\n  \"lon\": 73.8584,\n  \"rule\": \"Detect smoke, steam leak, or thermal anomaly near Sector B refinery pipes\",\n  \"severity\": \"high\",\n  \"scenario\": \"steam_vent_false_positive\"\n}"
+        },
+        "url": "{{base_url}}/api/v1/flinks/alarm"
+      }
+    },
+    {
+      "name": "4. Pin False Positive to GPS Spatial Memory",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"mission_id\": \"{{mission_id}}\",\n  \"operator_note\": \"Known scheduled steam pressure vent on Sector B manifold\"\n}"
+        },
+        "url": "{{base_url}}/api/v1/memory/feedback"
+      }
+    },
+    {
+      "name": "5. Flink Inbound — High Wind Abort (Deterministic Block)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"source\": \"vms-motion\",\n  \"zone_id\": \"solar_west\",\n  \"lat\": 18.5210,\n  \"lon\": 73.8550,\n  \"rule\": \"Inspect West Solar array for perimeter intrusion\",\n  \"severity\": \"medium\",\n  \"wind_kmh_override\": 46.5\n}"
+        },
+        "url": "{{base_url}}/api/v1/flinks/alarm"
+      }
+    },
+    {
+      "name": "6. Flink Inbound — Flare Stack No-Fly Zone Block",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"source\": \"scada-thermal\",\n  \"zone_id\": \"flare_nfz\",\n  \"lat\": 18.5206,\n  \"lon\": 73.8574,\n  \"rule\": \"Inspect flare stack temperature\",\n  \"severity\": \"high\"\n}"
+        },
+        "url": "{{base_url}}/api/v1/flinks/alarm"
+      }
+    },
+    {
+      "name": "7. Ask AI Log Debugger",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"question\": \"Why did a mission abort preflight and which alert was suppressed by memory?\"\n}"
+        },
+        "url": "{{base_url}}/api/v1/debug/ask"
+      }
+    },
+    {
+      "name": "8. Inspect Outbound Mock VMS Flink Deliveries",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/api/v1/mock-vms/events"
+      }
+    }
+  ]
+}
