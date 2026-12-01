@@ -1,52 +1,54 @@
-"""Test-bed Drone-in-a-Box simulator: site geofences, telemetry state machine, and scenarios."""
+"""Test-bed Drone-in-a-Box simulator modeled on Shell Pernis Rotterdam 'Rounds by Exception'."""
 
 from __future__ import annotations
 
 import math
+import statistics
 from typing import Any
 
 from drone_ops.config import Settings
 from drone_ops.models import AlarmWebhook, TelemetrySnapshot, utc_now_iso
 
-DOCK_ID = "DOCK_X2_PUNE_01"
-DRONE_ID = "DRONE_M3D_01"
-DOCK_HOME = {"lat": 18.5200, "lon": 73.8560}
+DOCK_ID = "DOCK_X2_PERNIS_01"
+DRONE_ID = "DRONE_M3TD_01"
+DOCK_HOME = {"lat": 51.8830, "lon": 4.3540}
 
-# Industrial site perimeter polygon (approx. 500m x 450m plant in Pune)
+# Refinery site perimeter modeled on Shell Pernis Rotterdam (~550 ha port complex)
 SITE_PERIMETER: list[tuple[float, float]] = [
-    (18.5180, 73.8540),
-    (18.5228, 73.8540),
-    (18.5228, 73.8595),
-    (18.5180, 73.8595),
+    (51.8810, 4.3505),
+    (51.8860, 4.3505),
+    (51.8860, 4.3595),
+    (51.8810, 4.3595),
 ]
 
-# Thermal Flare Stack No-Fly Zone (restricted airspace inside the plant)
+# Thermal Flare Stack No-Fly Zone (restricted high-heat airspace inside refinery)
 FLARE_STACK_NFZ: list[tuple[float, float]] = [
-    (18.5202, 73.8570),
-    (18.5210, 73.8570),
-    (18.5210, 73.8578),
-    (18.5202, 73.8578),
+    (51.8834, 4.3552),
+    (51.8842, 4.3552),
+    (51.8842, 4.3562),
+    (51.8834, 4.3562),
 ]
 
 SCENARIOS: dict[str, dict[str, Any]] = {
-    "north_gate_intrusion": {
-        "scenario_id": "north_gate_intrusion",
-        "title": "North Gate Perimeter Breach",
-        "challenge": "Real unauthorized vehicle & person near North Gate at dusk.",
+    "tank_farm_intrusion": {
+        "scenario_id": "tank_farm_intrusion",
+        "title": "Crude Tank Farm West Breach",
+        "challenge": "Unauthorized vehicle & person near Crude Tank Farm West perimeter at dusk.",
         "expected": "VERIFIED_INCIDENT + Flink VMS Alert",
         "alarm": {
             "source": "scada-perimeter",
-            "zone_id": "north_gate",
-            "lat": 18.5218,
-            "lon": 73.8576,
-            "rule": "Detect any unauthorized vehicle or person near the North Perimeter Gate",
+            "zone_id": "tank_farm_west",
+            "lat": 51.8848,
+            "lon": 4.3568,
+            "rule": "Verify perimeter breach or unauthorized vehicle near Crude Tank Farm West",
             "severity": "critical",
-            "scenario": "north_gate_intrusion",
+            "scenario": "tank_farm_intrusion",
         },
         "defaults": {
             "dock_online": True,
             "battery_pct": 84.0,
             "wind_kmh": 14.2,
+            "wind_samples_kmh": [13.8, 14.2, 14.6],
             "altitude_m": 32.0,
             "heading_deg": 45.0,
             "frame_name": "north_gate_intruder.png",
@@ -54,15 +56,15 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     },
     "steam_vent_false_positive": {
         "scenario_id": "steam_vent_false_positive",
-        "title": "Sector B Steam Vent (Memory Test)",
-        "challenge": "Recurring refinery steam plume mimics smoke until operator pins GPS fix.",
+        "title": "Cracker Unit B Steam Vent (Memory Test)",
+        "challenge": "Routine refinery steam relief mimics smoke until operator pins GPS fix.",
         "expected": "Run 1: Incident -> Pin Fix -> Run 2: Suppressed by Spatial RAG",
         "alarm": {
             "source": "scada-thermal",
-            "zone_id": "sector_b_refinery",
-            "lat": 18.5194,
-            "lon": 73.8584,
-            "rule": "Detect smoke, steam leak, or thermal anomaly near Sector B refinery pipes",
+            "zone_id": "cracker_unit_b",
+            "lat": 51.8824,
+            "lon": 4.3578,
+            "rule": "Detect abnormal smoke, steam leak, or thermal anomaly at Cracker Unit B manifold",
             "severity": "high",
             "scenario": "steam_vent_false_positive",
         },
@@ -70,52 +72,55 @@ SCENARIOS: dict[str, dict[str, Any]] = {
             "dock_online": True,
             "battery_pct": 79.0,
             "wind_kmh": 16.5,
+            "wind_samples_kmh": [16.1, 16.5, 16.8],
             "altitude_m": 35.0,
             "heading_deg": 122.0,
             "frame_name": "steam_vent_artifact.png",
         },
     },
-    "high_wind_abort": {
-        "scenario_id": "high_wind_abort",
-        "title": "High-Wind Preflight Safety Abort",
-        "challenge": "Alarm fires during 46.5 km/h storm gust (above 35 km/h BVLOS limit).",
+    "rotterdam_wind_abort": {
+        "scenario_id": "rotterdam_wind_abort",
+        "title": "Rotterdam Coastal Gust Safety Abort",
+        "challenge": "Sustained North Sea wind gusts [44.0, 46.5, 45.2] km/h exceed 35 km/h BVLOS limit.",
         "expected": "ABORTED_PREFLIGHT (Deterministic Hard Block)",
         "alarm": {
             "source": "vms-motion",
-            "zone_id": "solar_west",
-            "lat": 18.5210,
-            "lon": 73.8550,
-            "rule": "Inspect West Solar array for perimeter intrusion",
+            "zone_id": "south_jetty",
+            "lat": 51.8842,
+            "lon": 4.3522,
+            "rule": "Inspect South Jetty perimeter during North Sea wind alert",
             "severity": "medium",
-            "scenario": "high_wind_abort",
+            "scenario": "rotterdam_wind_abort",
         },
         "defaults": {
             "dock_online": True,
             "battery_pct": 88.0,
-            "wind_kmh": 46.5,
+            "wind_kmh": 45.2,
+            "wind_samples_kmh": [44.0, 46.5, 45.2],
             "altitude_m": 30.0,
             "heading_deg": 280.0,
             "frame_name": "clear_perimeter.png",
         },
     },
-    "sun_glare_hold": {
-        "scenario_id": "sun_glare_hold",
-        "title": "Sun Glare Perception Hold",
-        "challenge": "Drone flies at 85m into harsh lens glare; naive AI guesses 'All Clear'.",
+    "metallic_glare_hold": {
+        "scenario_id": "metallic_glare_hold",
+        "title": "Floating-Roof Tank Glare Hold",
+        "challenge": "Drone flies at 85m over metallic tank roof into sun glare; naive AI guesses 'All Clear'.",
         "expected": "PERCEPTION_HOLD (Refuses blind clearance)",
         "alarm": {
             "source": "scada-perimeter",
-            "zone_id": "south_yard",
-            "lat": 18.5189,
-            "lon": 73.8569,
-            "rule": "Inspect South Yard fence for damage or breach",
+            "zone_id": "tank_14_roof",
+            "lat": 51.8819,
+            "lon": 4.3554,
+            "rule": "Inspect Floating-Roof Tank 14 seal for water pooling or rim damage",
             "severity": "high",
-            "scenario": "sun_glare_hold",
+            "scenario": "metallic_glare_hold",
         },
         "defaults": {
             "dock_online": True,
             "battery_pct": 76.0,
             "wind_kmh": 12.0,
+            "wind_samples_kmh": [11.8, 12.0, 12.4],
             "altitude_m": 85.0,
             "heading_deg": 175.0,
             "frame_name": "low_vis_glare.png",
@@ -124,10 +129,10 @@ SCENARIOS: dict[str, dict[str, Any]] = {
 }
 
 ZONE_DEFAULT_FRAMES = {
-    "north_gate": "north_gate_intruder.png",
-    "sector_b_refinery": "steam_vent_artifact.png",
-    "south_yard": "low_vis_glare.png",
-    "solar_west": "clear_perimeter.png",
+    "tank_farm_west": "north_gate_intruder.png",
+    "cracker_unit_b": "steam_vent_artifact.png",
+    "tank_14_roof": "low_vis_glare.png",
+    "south_jetty": "clear_perimeter.png",
     "flare_nfz": "clear_perimeter.png",
 }
 
@@ -160,7 +165,7 @@ def point_in_polygon(lat: float, lon: float, polygon: list[tuple[float, float]])
 
 
 def resolve_scenario_defaults(alarm: AlarmWebhook) -> dict[str, Any]:
-    """Resolve test-bed telemetry defaults & aerial frame for an incoming alarm."""
+    """Resolve telemetry defaults, median wind filtering, and frame for an incoming alarm."""
     if alarm.scenario and alarm.scenario in SCENARIOS:
         defaults = dict(SCENARIOS[alarm.scenario]["defaults"])
     else:
@@ -168,13 +173,22 @@ def resolve_scenario_defaults(alarm: AlarmWebhook) -> dict[str, Any]:
             "dock_online": True,
             "battery_pct": 82.0,
             "wind_kmh": 15.0,
+            "wind_samples_kmh": [14.8, 15.0, 15.2],
             "altitude_m": 34.0,
             "heading_deg": 90.0,
             "frame_name": ZONE_DEFAULT_FRAMES.get(alarm.zone_id, "clear_perimeter.png"),
         }
 
-    if alarm.wind_kmh_override is not None:
-        defaults["wind_kmh"] = alarm.wind_kmh_override
+    defaults["wind_filter_applied"] = False
+    if alarm.wind_samples_kmh is not None:
+        samples = [float(s) for s in alarm.wind_samples_kmh]
+        defaults["wind_samples_kmh"] = samples
+        defaults["wind_kmh"] = round(float(statistics.median(samples)), 2)
+        defaults["wind_filter_applied"] = len(samples) >= 3
+    elif alarm.wind_kmh_override is not None:
+        defaults["wind_kmh"] = float(alarm.wind_kmh_override)
+        defaults["wind_samples_kmh"] = [float(alarm.wind_kmh_override)]
+
     if alarm.battery_pct_override is not None:
         defaults["battery_pct"] = alarm.battery_pct_override
     if alarm.altitude_m_override is not None:
@@ -266,6 +280,7 @@ def simulate_flight_history(
 def site_map_metadata() -> dict[str, Any]:
     """Return site polygons, dock location, and scenarios for the live UI map."""
     return {
+        "site_name": "Shell Pernis Rotterdam (Digital Twin Test-Bed)",
         "dock": {"dock_id": DOCK_ID, "drone_id": DRONE_ID, **DOCK_HOME},
         "site_perimeter": [{"lat": p[0], "lon": p[1]} for p in SITE_PERIMETER],
         "flare_stack_nfz": [{"lat": p[0], "lon": p[1]} for p in FLARE_STACK_NFZ],

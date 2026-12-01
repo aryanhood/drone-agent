@@ -1,8 +1,8 @@
 {
   "info": {
     "_postman_id": "a7f14b2c-9831-4e7b-b610-91e4f2d1a001",
-    "name": "FlytBase On-Prem X2 — Drone Incident & Flinks API",
-    "description": "Ready-to-import Postman collection for testing inbound SCADA/perimeter Flink webhooks, Spatial RAG false-positive suppression, outbound VMS events, and AI Log Debugging.",
+    "name": "FlytBase On-Prem X2 — Pernis Refinery Flinks API",
+    "description": "Ready-to-import Postman collection for testing inbound SCADA/perimeter Flink webhooks, transient wind-spike median filtering, Spatial RAG false-positive suppression, outbound VMS events, and AI Log Debugging.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -25,25 +25,25 @@
       }
     },
     {
-      "name": "2. Flink Inbound — North Gate Breach (Verified Incident)",
+      "name": "2. Flink Inbound — Crude Tank Farm West Breach",
       "request": {
         "method": "POST",
         "header": [{ "key": "Content-Type", "value": "application/json" }],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"source\": \"scada-perimeter\",\n  \"zone_id\": \"north_gate\",\n  \"lat\": 18.5218,\n  \"lon\": 73.8576,\n  \"rule\": \"Detect any unauthorized vehicle or person near the North Perimeter Gate\",\n  \"severity\": \"critical\",\n  \"scenario\": \"north_gate_intrusion\"\n}"
+          "raw": "{\n  \"source\": \"scada-perimeter\",\n  \"zone_id\": \"tank_farm_west\",\n  \"lat\": 51.8848,\n  \"lon\": 4.3568,\n  \"rule\": \"Verify perimeter breach or unauthorized vehicle near Crude Tank Farm West\",\n  \"severity\": \"critical\",\n  \"scenario\": \"tank_farm_intrusion\"\n}"
         },
         "url": "{{base_url}}/api/v1/flinks/alarm"
       }
     },
     {
-      "name": "3. Flink Inbound — Steam Vent Run 1 (Alerts First Time)",
+      "name": "3. Flink Inbound — Cracker Unit B Steam Vent Run 1",
       "request": {
         "method": "POST",
         "header": [{ "key": "Content-Type", "value": "application/json" }],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"source\": \"scada-thermal\",\n  \"zone_id\": \"sector_b_refinery\",\n  \"lat\": 18.5194,\n  \"lon\": 73.8584,\n  \"rule\": \"Detect smoke, steam leak, or thermal anomaly near Sector B refinery pipes\",\n  \"severity\": \"high\",\n  \"scenario\": \"steam_vent_false_positive\"\n}"
+          "raw": "{\n  \"source\": \"scada-thermal\",\n  \"zone_id\": \"cracker_unit_b\",\n  \"lat\": 51.8824,\n  \"lon\": 4.3578,\n  \"rule\": \"Detect abnormal smoke, steam leak, or thermal anomaly at Cracker Unit B manifold\",\n  \"severity\": \"high\",\n  \"scenario\": \"steam_vent_false_positive\"\n}"
         },
         "url": "{{base_url}}/api/v1/flinks/alarm"
       }
@@ -55,37 +55,49 @@
         "header": [{ "key": "Content-Type", "value": "application/json" }],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"mission_id\": \"{{mission_id}}\",\n  \"operator_note\": \"Known scheduled steam pressure vent on Sector B manifold\"\n}"
+          "raw": "{\n  \"mission_id\": \"{{mission_id}}\",\n  \"operator_note\": \"Known scheduled steam pressure relief vent at Cracker Unit B\"\n}"
         },
         "url": "{{base_url}}/api/v1/memory/feedback"
       }
     },
     {
-      "name": "5. Flink Inbound — High Wind Abort (Deterministic Block)",
+      "name": "5. Flink Inbound — Transient Wind Spike Filtered (Median 22.0 km/h -> GO)",
       "request": {
         "method": "POST",
         "header": [{ "key": "Content-Type", "value": "application/json" }],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"source\": \"vms-motion\",\n  \"zone_id\": \"solar_west\",\n  \"lat\": 18.5210,\n  \"lon\": 73.8550,\n  \"rule\": \"Inspect West Solar array for perimeter intrusion\",\n  \"severity\": \"medium\",\n  \"wind_kmh_override\": 46.5\n}"
+          "raw": "{\n  \"source\": \"anemometer-dock-01\",\n  \"zone_id\": \"south_jetty\",\n  \"lat\": 51.8842,\n  \"lon\": 4.3522,\n  \"rule\": \"Inspect South Jetty perimeter after single 41.5 km/h eddy spike\",\n  \"severity\": \"medium\",\n  \"wind_samples_kmh\": [21.0, 41.5, 22.0]\n}"
         },
         "url": "{{base_url}}/api/v1/flinks/alarm"
       }
     },
     {
-      "name": "6. Flink Inbound — Flare Stack No-Fly Zone Block",
+      "name": "6. Flink Inbound — Sustained Storm Gust Abort (Median 45.2 km/h -> ABORT)",
       "request": {
         "method": "POST",
         "header": [{ "key": "Content-Type", "value": "application/json" }],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"source\": \"scada-thermal\",\n  \"zone_id\": \"flare_nfz\",\n  \"lat\": 18.5206,\n  \"lon\": 73.8574,\n  \"rule\": \"Inspect flare stack temperature\",\n  \"severity\": \"high\"\n}"
+          "raw": "{\n  \"source\": \"vms-motion\",\n  \"zone_id\": \"south_jetty\",\n  \"lat\": 51.8842,\n  \"lon\": 4.3522,\n  \"rule\": \"Inspect South Jetty perimeter during North Sea wind alert\",\n  \"severity\": \"medium\",\n  \"wind_samples_kmh\": [44.0, 46.5, 45.2]\n}"
         },
         "url": "{{base_url}}/api/v1/flinks/alarm"
       }
     },
     {
-      "name": "7. Ask AI Log Debugger",
+      "name": "7. Flink Inbound — Flare Stack No-Fly Zone Block",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"source\": \"scada-thermal\",\n  \"zone_id\": \"flare_nfz\",\n  \"lat\": 51.8838,\n  \"lon\": 4.3557,\n  \"rule\": \"Inspect live flare stack burner tip\",\n  \"severity\": \"high\"\n}"
+        },
+        "url": "{{base_url}}/api/v1/flinks/alarm"
+      }
+    },
+    {
+      "name": "8. Ask AI Log Debugger",
       "request": {
         "method": "POST",
         "header": [{ "key": "Content-Type", "value": "application/json" }],
@@ -97,7 +109,7 @@
       }
     },
     {
-      "name": "8. Inspect Outbound Mock VMS Flink Deliveries",
+      "name": "9. Inspect Outbound Mock VMS Flink Deliveries",
       "request": {
         "method": "GET",
         "header": [],

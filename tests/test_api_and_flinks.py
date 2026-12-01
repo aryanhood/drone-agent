@@ -38,10 +38,10 @@ def test_full_api_mission_feedback_and_vms_delivery(tmp_path: Path) -> None:
             "/api/v1/flinks/alarm",
             json={
                 "source": "scada-thermal",
-                "zone_id": "sector_b_refinery",
-                "lat": 18.5194,
-                "lon": 73.8584,
-                "rule": "Detect smoke or steam leak near Sector B pipes",
+                "zone_id": "cracker_unit_b",
+                "lat": 51.8824,
+                "lon": 4.3578,
+                "rule": "Detect smoke or steam leak at Cracker Unit B manifold",
                 "severity": "high",
                 "scenario": "steam_vent_false_positive",
             },
@@ -63,7 +63,7 @@ def test_full_api_mission_feedback_and_vms_delivery(tmp_path: Path) -> None:
             "/api/v1/memory/feedback",
             json={
                 "mission_id": m1["mission_id"],
-                "operator_note": "Scheduled steam release valve at Sector B",
+                "operator_note": "Scheduled steam release valve at Cracker Unit B",
             },
         )
         assert fb.status_code == 200

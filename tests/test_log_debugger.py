@@ -16,14 +16,14 @@ def test_log_debugger_cites_exact_missions_and_causes(tmp_path: Path) -> None:
     app = create_app(settings=settings)
 
     with TestClient(app) as client:
-        abort_m = client.post("/api/v1/scenarios/high_wind_abort/run").json()
-        hold_m = client.post("/api/v1/scenarios/sun_glare_hold/run").json()
+        abort_m = client.post("/api/v1/scenarios/rotterdam_wind_abort/run").json()
+        hold_m = client.post("/api/v1/scenarios/metallic_glare_hold/run").json()
         steam1 = client.post("/api/v1/scenarios/steam_vent_false_positive/run").json()
         client.post(
             "/api/v1/memory/feedback",
             json={
                 "mission_id": steam1["mission_id"],
-                "operator_note": "Known steam vent at Sector B",
+                "operator_note": "Known steam vent at Cracker Unit B",
             },
         )
         steam2 = client.post("/api/v1/scenarios/steam_vent_false_positive/run").json()

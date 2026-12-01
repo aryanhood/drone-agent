@@ -589,7 +589,7 @@
   <main class="container">
     <section class="hero">
       <div>
-        <div class="eyebrow">Test-Bed · Perception &amp; Spatial RAG · Enterprise Flinks</div>
+        <div class="eyebrow">Purdue L2/L3 On-Prem X2 · Shell Pernis &ldquo;Rounds by Exception&rdquo; Test-Bed · EASA SORA</div>
         <h1>Turn raw perimeter alarms into <em>verified</em> autonomous action.</h1>
         <p class="hero-sub">
           Inbound SCADA/VMS Flink webhooks pass deterministic BVLOS safety checks before launch, undergo VLM + Perception Awareness inspection, suppress known site false positives via GPS-pinned RAG memory, and emit HMAC-signed Flinks with full trace observability.
@@ -636,10 +636,11 @@
               <div class="field">
                 <label>Zone</label>
                 <select id="c-zone">
-                  <option value="north_gate">north_gate (18.5218, 73.8576)</option>
-                  <option value="sector_b_refinery">sector_b_refinery (18.5194, 73.8584)</option>
-                  <option value="solar_west">solar_west (18.5210, 73.8550)</option>
-                  <option value="flare_nfz">flare_nfz — INSIDE NO-FLY ZONE (18.5206, 73.8574)</option>
+                  <option value="tank_farm_west">tank_farm_west (51.8848, 4.3568)</option>
+                  <option value="cracker_unit_b">cracker_unit_b (51.8824, 4.3578)</option>
+                  <option value="south_jetty">south_jetty (51.8842, 4.3522)</option>
+                  <option value="tank_14_roof">tank_14_roof (51.8819, 4.3554)</option>
+                  <option value="flare_nfz">flare_nfz — INSIDE FLARE NO-FLY ZONE (51.8838, 4.3557)</option>
                 </select>
               </div>
               <div class="field">
@@ -801,10 +802,11 @@
     };
 
     const ZONE_COORDS = {
-      north_gate: { lat: 18.5218, lon: 73.8576 },
-      sector_b_refinery: { lat: 18.5194, lon: 73.8584 },
-      solar_west: { lat: 18.5210, lon: 73.8550 },
-      flare_nfz: { lat: 18.5206, lon: 73.8574 },
+      tank_farm_west: { lat: 51.8848, lon: 4.3568 },
+      cracker_unit_b: { lat: 51.8824, lon: 4.3578 },
+      south_jetty: { lat: 51.8842, lon: 4.3522 },
+      tank_14_roof: { lat: 51.8819, lon: 4.3554 },
+      flare_nfz: { lat: 51.8838, lon: 4.3557 },
     };
 
     function badgeClass(verdict) {
@@ -836,9 +838,9 @@
     }
 
     function projectCoord(lat, lon) {
-      // Bounds: lat [18.5176..18.5232], lon [73.8535..73.8600]
-      const x = ((lon - 73.8535) / (73.8600 - 73.8535)) * 560 + 20;
-      const y = (1 - (lat - 18.5176) / (18.5232 - 18.5176)) * 188 + 16;
+      // Pernis map bounds: lat [51.8805..51.8865], lon [4.3498..4.3602]
+      const x = ((lon - 4.3498) / (4.3602 - 4.3498)) * 560 + 20;
+      const y = (1 - (lat - 51.8805) / (51.8865 - 51.8805)) * 188 + 16;
       return [x.toFixed(1), y.toFixed(1)];
     }
 
@@ -868,7 +870,7 @@
       svg.innerHTML = `
         <polygon points="${perimPts}" fill="rgba(62,111,158,0.08)" stroke="#3E6F9E" stroke-width="1.5" />
         <polygon points="${nfzPts}" fill="rgba(244,63,94,0.18)" stroke="#F43F5E" stroke-width="1.5" stroke-dasharray="3 2" />
-        <text x="${projectCoord(18.5206, 73.8574)[0]}" y="${Number(projectCoord(18.5206, 73.8574)[1]) - 8}" text-anchor="middle" fill="#fda4af" font-size="9.5" font-family="Geist Mono, monospace">FLARE NFZ</text>
+        <text x="${projectCoord(51.8838, 4.3557)[0]}" y="${Number(projectCoord(51.8838, 4.3557)[1]) - 8}" text-anchor="middle" fill="#fda4af" font-size="9.5" font-family="Geist Mono, monospace">FLARE NFZ</text>
         <rect x="${Number(dx) - 7}" y="${Number(dy) - 7}" width="14" height="14" rx="3" fill="#3A7A65" stroke="#a7f3d0" stroke-width="1.5" />
         <text x="${Number(dx) + 11}" y="${Number(dy) + 4}" fill="#a7f3d0" font-size="10" font-family="Geist Mono, monospace">DOCK X2</text>
         ${extra}
@@ -928,8 +930,8 @@
       if (m.final_verdict === "VERIFIED_INCIDENT") {
         fbBox.style.display = "block";
         const defaultNote =
-          m.alarm.zone_id === "sector_b_refinery"
-            ? "Known scheduled steam pressure vent on Sector B manifold"
+          m.alarm.zone_id === "cracker_unit_b"
+            ? "Known scheduled steam pressure relief vent at Cracker Unit B"
             : `Approved site activity at ${m.alarm.zone_id} — suppress repeat alerts`;
         document.getElementById("fb-note").value = defaultNote;
       } else {

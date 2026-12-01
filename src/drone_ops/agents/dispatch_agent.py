@@ -11,6 +11,7 @@ from drone_ops.simulator.dock_sim import (
     SITE_PERIMETER,
     build_preflight_telemetry,
     point_in_polygon,
+    resolve_scenario_defaults,
     simulate_flight_history,
 )
 
@@ -22,13 +23,16 @@ def run_dispatch_agent(state: MissionState) -> MissionState:
     rec = state.recorder
 
     with rec.span("dispatch_agent", "fetch_dock_telemetry", {"zone_id": alarm.zone_id}) as span:
+        defaults = resolve_scenario_defaults(alarm)
         preflight = build_preflight_telemetry(alarm)
         state.preflight = preflight
         span["outputs"] = {
             "dock_id": preflight.dock_id,
             "dock_online": preflight.dock_online,
             "battery_pct": preflight.battery_pct,
-            "wind_kmh": preflight.wind_kmh,
+            "raw_wind_samples_kmh": defaults.get("wind_samples_kmh", [preflight.wind_kmh]),
+            "wind_filter_applied": defaults.get("wind_filter_applied", False),
+            "sustained_wind_kmh": preflight.wind_kmh,
         }
 
     with rec.span(

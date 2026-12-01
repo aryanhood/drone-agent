@@ -18,9 +18,9 @@ def _make_orchestrator(tmp_path: Path) -> MissionOrchestrator:
     return MissionOrchestrator(store=store, settings=settings)
 
 
-def test_north_gate_detects_verified_incident_with_bbox(tmp_path: Path) -> None:
+def test_tank_farm_detects_verified_incident_with_bbox(tmp_path: Path) -> None:
     orch = _make_orchestrator(tmp_path)
-    record = orch.execute_alarm(AlarmWebhook(**SCENARIOS["north_gate_intrusion"]["alarm"]))
+    record = orch.execute_alarm(AlarmWebhook(**SCENARIOS["tank_farm_intrusion"]["alarm"]))
     assert record.final_verdict == "VERIFIED_INCIDENT"
     assert record.vision is not None
     assert record.vision.detected is True
@@ -28,9 +28,9 @@ def test_north_gate_detects_verified_incident_with_bbox(tmp_path: Path) -> None:
     assert record.vision.quality.passed is True
 
 
-def test_sun_glare_triggers_perception_hold(tmp_path: Path) -> None:
+def test_metallic_glare_triggers_perception_hold(tmp_path: Path) -> None:
     orch = _make_orchestrator(tmp_path)
-    record = orch.execute_alarm(AlarmWebhook(**SCENARIOS["sun_glare_hold"]["alarm"]))
+    record = orch.execute_alarm(AlarmWebhook(**SCENARIOS["metallic_glare_hold"]["alarm"]))
     assert record.final_verdict == "PERCEPTION_HOLD"
     assert record.vision is not None
     assert record.vision.quality.passed is False
@@ -41,10 +41,10 @@ def test_clear_perimeter_returns_all_clear(tmp_path: Path) -> None:
     orch = _make_orchestrator(tmp_path)
     record = orch.execute_alarm(
         AlarmWebhook(
-            zone_id="solar_west",
-            lat=18.5210,
-            lon=73.8550,
-            rule="Check West Solar panels",
+            zone_id="south_jetty",
+            lat=51.8842,
+            lon=4.3522,
+            rule="Check South Jetty perimeter",
         )
     )
     assert record.final_verdict == "ALL_CLEAR"
@@ -64,9 +64,9 @@ def test_spatial_rag_suppresses_repeat_false_positive(tmp_path: Path) -> None:
     # Operator pins correction to GPS
     entry = orch.memory.remember_false_positive(
         mission=first,
-        operator_note="Known scheduled steam pressure vent on Sector B manifold",
+        operator_note="Known scheduled steam pressure relief vent at Cracker Unit B",
     )
-    assert entry.zone_id == "sector_b_refinery"
+    assert entry.zone_id == "cracker_unit_b"
 
     # Run 2: same spot is automatically suppressed by Spatial RAG
     second = orch.execute_alarm(AlarmWebhook(**SCENARIOS["steam_vent_false_positive"]["alarm"]))

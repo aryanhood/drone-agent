@@ -31,8 +31,9 @@ class AlarmWebhook(BaseModel):
     severity: Literal["low", "medium", "high", "critical"] = "high"
     scenario: str | None = None
 
-    # Optional test-bed fault injection overrides
+    # Optional test-bed fault injection & anemometer sample overrides
     wind_kmh_override: float | None = Field(default=None, ge=0.0, le=150.0)
+    wind_samples_kmh: list[float] | None = Field(default=None, min_length=1, max_length=10)
     battery_pct_override: float | None = Field(default=None, ge=0.0, le=100.0)
     altitude_m_override: float | None = Field(default=None, ge=5.0, le=250.0)
     dock_online_override: bool | None = None
