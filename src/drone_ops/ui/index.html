@@ -1192,6 +1192,18 @@
       });
 
       await refreshState(true);
+
+      const params = new URLSearchParams(window.location.search);
+      const tabParam = params.get("tab");
+      if (tabParam && ["trace", "flinks", "debugger"].includes(tabParam)) {
+        const tabBtn = document.querySelector(`[data-tab="${tabParam}"]`);
+        if (tabBtn) tabBtn.click();
+      }
+      const qParam = params.get("q");
+      if (qParam) {
+        document.getElementById("dbg-input").value = qParam;
+        await askDebugger(qParam);
+      }
     }
 
     init().catch((err) => {
