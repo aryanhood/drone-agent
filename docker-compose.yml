@@ -7,8 +7,11 @@ services:
     environment:
       - VLM_PROVIDER=${VLM_PROVIDER:-auto}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
-      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.8-flash}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-4-hydrogen}
       - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
+      - DRONE_ADAPTER=${DRONE_ADAPTER:-digital_twin}
+      - MAVLINK_URI=${MAVLINK_URI:-udp:0.0.0.0:14540}
+      - AUTONOMY_MODE=${AUTONOMY_MODE:-AUTONOMOUS}
       - FLINK_WEBHOOK_URL=${FLINK_WEBHOOK_URL:-local://mock-vms}
       - FLINK_WEBHOOK_SECRET=${FLINK_WEBHOOK_SECRET:-onprem-x2-demo-secret}
       - DATA_DIR=/app/data

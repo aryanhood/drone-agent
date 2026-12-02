@@ -1,0 +1,187 @@
+"""HTTP/JSON Companion Bridge Adapter for DJI Cloud API, ROS 2 Bridge, and FlytBase Edge Agents."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+from typing import Any, Literal
+
+import httpx
+
+from drone_ops.adapters.base import AdapterError, DroneAdapter, TickCallback
+from drone_ops.models import (
+    AirframeProfile,
+    AlarmWebhook,
+    FlightPlan,
+    SiteProfile,
+    TelemetrySnapshot,
+    utc_now_iso,
+)
+
+
+class HttpCompanionAdapter(DroneAdapter):
+    """REST/HMAC bridge communicating with an onboard Jetson / Raspberry Pi / DJI Dock gateway."""
+
+    name = "http_companion"
+    is_live_hardware = True
+
+    def __init__(self, base_url: str = "", secret: str = "") -> None:
+        self.base_url = base_url.rstrip("/")
+        self.secret = secret
+        self._estop_active = False
+
+    def _headers(self, body: dict[str, Any] | None = None) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.secret and body is not None:
+            raw = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            sig = hmac.new(self.secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+            headers["X-DroneOps-Signature"] = f"sha256={sig}"
+        return headers
+
+    def get_status(self) -> dict[str, Any]:
+        if not self.base_url:
+            return {
+                "adapter": self.name,
+                "live_hardware": True,
+                "configured": False,
+                "connected": False,
+                "estop_active": self._estop_active,
+                "detail": "COMPANION_URL not configured",
+            }
+        try:
+            with httpx.Client(timeout=2.5) as client:
+                r = client.get(f"{self.base_url}/health")
+            return {
+                "adapter": self.name,
+                "live_hardware": True,
+                "configured": True,
+                "connected": r.status_code == 200,
+                "url": self.base_url,
+                "estop_active": self._estop_active,
+            }
+        except Exception as exc:
+            return {
+                "adapter": self.name,
+                "live_hardware": True,
+                "configured": True,
+                "connected": False,
+                "url": self.base_url,
+                "estop_active": self._estop_active,
+                "error": str(exc),
+            }
+
+    def read_preflight_telemetry(self, site: SiteProfile, alarm: AlarmWebhook) -> TelemetrySnapshot:
+        if not self.base_url:
+            return TelemetrySnapshot(
+                dock_id=site.dock_id,
+                drone_id=site.drone_id,
+                state="PREFLIGHT",
+                dock_online=False,
+                battery_pct=0.0,
+                wind_kmh=0.0,
+                altitude_m=0.0,
+                lat=site.dock_home.lat,
+                lon=site.dock_home.lon,
+                heading_deg=0.0,
+                gps_sats=0,
+                link_quality_pct=0.0,
+                estop_active=self._estop_active,
+            )
+        try:
+            with httpx.Client(timeout=4.0) as client:
+                resp = client.get(f"{self.base_url}/telemetry")
+                resp.raise_for_status()
+            return TelemetrySnapshot.model_validate(resp.json())
+        except Exception:
+            return TelemetrySnapshot(
+                dock_id=site.dock_id,
+                drone_id=site.drone_id,
+                state="PREFLIGHT",
+                dock_online=False,
+                battery_pct=0.0,
+                wind_kmh=0.0,
+                altitude_m=0.0,
+                lat=site.dock_home.lat,
+                lon=site.dock_home.lon,
+                heading_deg=0.0,
+                gps_sats=0,
+                link_quality_pct=0.0,
+                estop_active=self._estop_active,
+            )
+
+    def execute_flight(
+        self,
+        site: SiteProfile,
+        alarm: AlarmWebhook,
+        plan: FlightPlan,
+        preflight: TelemetrySnapshot,
+        on_tick: TickCallback | None = None,
+    ) -> tuple[TelemetrySnapshot, list[TelemetrySnapshot]]:
+        if not self.base_url:
+            raise AdapterError("Companion URL not configured")
+        payload = {"site_id": site.site_id, "alarm_id": alarm.alarm_id, "flight_plan": plan.model_dump()}
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.post(f"{self.base_url}/mission", json=payload, headers=self._headers(payload))
+            resp.raise_for_status()
+        snap = TelemetrySnapshot.model_validate(resp.json())
+        if on_tick:
+            on_tick(snap)
+        return snap, [preflight, snap]
+
+    def execute_reposition(
+        self,
+        current: TelemetrySnapshot,
+        target_alt_m: float,
+        target_gimbal_pitch_deg: float,
+        target_camera_mode: Literal["eo", "thermal"],
+        airframe: AirframeProfile,
+        on_tick: TickCallback | None = None,
+    ) -> TelemetrySnapshot:
+        if not self.base_url:
+            raise AdapterError("Companion URL not configured")
+        payload = {
+            "alt_m": target_alt_m,
+            "gimbal_pitch_deg": target_gimbal_pitch_deg,
+            "camera_mode": target_camera_mode,
+        }
+        with httpx.Client(timeout=6.0) as client:
+            resp = client.post(f"{self.base_url}/reposition", json=payload, headers=self._headers(payload))
+            resp.raise_for_status()
+        snap = TelemetrySnapshot.model_validate(resp.json())
+        if on_tick:
+            on_tick(snap)
+        return snap
+
+    def return_to_home(
+        self,
+        current: TelemetrySnapshot,
+        plan: FlightPlan,
+        site: SiteProfile,
+        on_tick: TickCallback | None = None,
+    ) -> list[TelemetrySnapshot]:
+        if self.base_url:
+            try:
+                with httpx.Client(timeout=5.0) as client:
+                    client.post(f"{self.base_url}/rth", json={}, headers=self._headers({}))
+            except Exception:
+                pass
+        snap = current.model_copy(
+            update={"state": "RTH", "lat": site.dock_home.lat, "lon": site.dock_home.lon, "timestamp": utc_now_iso()}
+        )
+        if on_tick:
+            on_tick(snap)
+        return [snap]
+
+    def emergency_stop(self) -> dict[str, Any]:
+        self._estop_active = True
+        if self.base_url:
+            try:
+                with httpx.Client(timeout=3.0) as client:
+                    client.post(f"{self.base_url}/estop", json={}, headers=self._headers({}))
+            except Exception as exc:
+                return {"adapter": self.name, "estop_active": True, "remote_error": str(exc)}
+        return {"adapter": self.name, "estop_active": True}
+
+    def clear_emergency_stop(self) -> None:
+        self._estop_active = False

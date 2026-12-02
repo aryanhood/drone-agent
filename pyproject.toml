@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "drone-incident-agent"
-version = "0.1.0"
-description = "Air-gapped On-Prem X2 alarm-to-verified-incident drone automation, geo-tagged spatial RAG memory, Flinks webhook integration, and AI log debugger."
+version = "2.0.0"
+description = "First-principles autonomous drone incident & robotics platform: 3D NFZ A* planner, physics energy & GSD gating, closed-loop recovery, MAVLink v2 HAL, multi-site management, spatial-temporal RAG, and chained SHA-256 audit ledger."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -38,7 +38,7 @@ drone-ops = "drone_ops.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-drone_ops = ["ui/*.html"]
+drone_ops = ["ui/*.html", "ui/dist/*.html", "ui/dist/assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
