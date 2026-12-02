@@ -34,23 +34,24 @@ Autonomous **Drone-in-a-Box** operations at global industrial sites (refineries,
   ┌─────────────────────────────────────────────────────────────────────┐
   │ 1. DISPATCH AGENT (AircraftFSM + Deterministic Safety Gate)         │
   │   • E-STOP & Autonomy Mode (Autonomous / Supervised / Standby)      │
-  │   • Dock/ROS2/MAVLink Link, GNSS (Sats + HDOP), C2 Signal           │
+  │   • GNSS (3D/RTK + HDOP/VDOP), EKF/IMU/Vibration, AGL Datum         │
+  │   • 6S LiPo Cell Voltage/Temp, RF SNR/PDR Link Margin               │
   │   • 3-Sample Median Wind + 2D Wind Triangle + 3D ENU A* NFZ Route   │
   └──────────────────┬──────────────────────────────────────────────────┘
                      │ Approved (or Queued to audit_ledger for HITL)
                      ▼
   ┌─────────────────────────────────────────────────────────────────────┐
   │ 2. PERCEPTION & MEMORY AGENT (Closed-Loop Execution)                │
-  │   • DroneAdapter HAL (Digital Twin / MAVLink v2 / ROS 2 / HTTP)     │
-  │   • Optical GSD + Laplacian Sharpness + Glare Quality Gate          │
-  │   • Auto-Recovery: Descend & Pitch Gimbal + Switch to Thermal IR    │
+  │   • Closed-Loop HAL (Twin / Signed MAVLink v2 / ROS 2 / HTTP)       │
+  │   • Fail-Closed Live Camera (HTTP/RTSP) + Optical GSD/Glare Gate    │
+  │   • Auto-Recovery: COMMAND_INT Descend + Gimbal v2 + Thermal IR     │
   │   • Gemini 4 / Ollama / OpenAI-Compat / Offline CV + Spatial RAG    │
   └──────────────────┬──────────────────────────────────────────────────┘
                      │
                      ▼
   ┌─────────────────────────────────────────────────────────────────────┐
   │ 3. INCIDENT, FLINKS & APPEND-ONLY AUDIT AGENT                       │
-  │   • Immutable Append-Only SHA-256 Ledger + Mission Hash Chain       │
+  │   • Schema-Safe Immutable SHA-256 Ledger + Mission Hash Chain       │
   │   • Byte-Exact HMAC-SHA256 Outbound Webhooks + Prometheus /metrics  │
   └─────────────────────────────────────────────────────────────────────┘
 ```
@@ -76,8 +77,8 @@ Switch global deployment sites, deploy custom physical sites, tune wind/battery/
 
 ![Sites and Geofences Management](assets/screenshots/03_sites_geofences.png)
 
-### 4. Hardware HAL (Digital Twin, MAVLink v2, ROS 2 Bridge), FSM & Signed Webhooks
-Switch seamlessly between Digital Twin, MAVLink v2 UDP, ROS 2 `rosbridge` WebSocket, and HTTP Companion adapters while monitoring `AircraftFSM` / `EventBus` telemetry and byte-exact HMAC-SHA256 outbound Flinks deliveries.
+### 4. Hardware HAL (Signed MAVLink v2, ROS 2 Bridge), Avionics Health & Signed Webhooks
+Switch seamlessly between **Digital Twin Simulator** and **Live Hardware** modes (`MAVLink v2 UDP/TCP/Serial` with optional SHA-256 packet signing, `ROS 2 rosbridge WebSocket + MAVROS2`, and `HTTP Companion`), configure `CAMERA_SNAPSHOT_URL` / `LIVE_VIDEO_URL`, review the `Hardware Safety Notice`, monitor live Avionics Health cards (GNSS fix/VDOP, EKF/IMU/vibration, per-cell BMS, RF SNR/datum) alongside `AircraftFSM` / `EventBus` telemetry, and inspect byte-exact HMAC-SHA256 outbound Flinks deliveries.
 
 ![Hardware HAL, ROS 2, Aircraft FSM and Outbound Webhooks](assets/screenshots/04_hardware_webhooks.png)
 
@@ -116,6 +117,19 @@ Open **http://127.0.0.1:8080** (interactive OpenAPI docs at **http://127.0.0.1:8
 
 *(Configure `GEMINI_API_KEY` with `GEMINI_MODEL=gemini-4-hydrogen`, `VLM_PROVIDER=ollama`, `VLM_BASE_URL` for on-prem OpenAI-compatible VLMs, or `AUTH_ENABLED=true` + `API_TOKENS` for RBAC in `.env`; see [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) and [`postman/flinks_collection.json`](postman/flinks_collection.json).)*
 
+### PX4 / ArduPilot SITL & ROS 2 Quick-Connect
+
+Point `.env` (or the Hardware HAL view) directly at a live **PX4 / ArduPilot SITL + Gazebo** instance or onboard companion link:
+
+```ini
+DRONE_ADAPTER=mavlink                     # digital_twin | mavlink | ros2_bridge | http_companion
+MAVLINK_URI=udp:0.0.0.0:14540             # udp:host:port | tcp:host:port | serial:COM3:115200
+MAVLINK_SIGNING_SECRET=                   # Optional 32-byte SHA-256 MAVLink v2 signing secret
+ROS2_BRIDGE_URL=ws://127.0.0.1:9090       # Used when DRONE_ADAPTER=ros2_bridge
+CAMERA_SNAPSHOT_URL=http://127.0.0.1:8090/snapshot.jpg   # Or rtsp://... (required when live_hardware=true)
+LIVE_VIDEO_URL=                           # Optional MJPEG / WebRTC live feed URL shown in Inspector
+```
+
 ---
 
 ## Hardware Compatibility & Real-World Flight Readiness
@@ -136,12 +150,12 @@ We deliberately maintain strict honesty about what runs in software today versus
 ## Project Layout
 
 * [`src/drone_ops/core/`](src/drone_ops/core/) — Formal `AircraftFSM` with single-flight mission leases, ROS-style typed pub/sub `EventBus`, optional RBAC guard (`viewer` / `operator` / `admin`), and Prometheus `/metrics`.
-* [`src/drone_ops/flight/`](src/drone_ops/flight/) — Local ENU projections, Andrew's Monotone Chain convex hull, exact concave segment-in-polygon, self-intersection-safe polygon inflation, 3D A\* NFZ + overflight planner, 2D wind-triangle energy physics, optical GSD math, and ROS 2 `nav_msgs/Path` / QGC / MAVLink / GeoJSON exporters.
-* [`src/drone_ops/adapters/`](src/drone_ops/adapters/) — `DroneAdapter` HAL (`DigitalTwinAdapter`, pure-Python `MavlinkAdapter` with mission handshake & 1 Hz GCS heartbeat, `Ros2BridgeAdapter`, HMAC-signed `HttpCompanionAdapter`, and EXIF-capable `CameraManager`).
-* [`ros2/drone_ops_ros2_bridge/`](ros2/drone_ops_ros2_bridge/) — Installable `ament_python` ROS 2 `rclpy` companion node bridging MAVROS2/PX4 topics (`/mavros/global_position/global`, `/mavros/battery`, `/mavros/local_position/velocity_local`) and `/drone_ops/estop` with DroneOps X2.
+* [`src/drone_ops/flight/`](src/drone_ops/flight/) — Local ENU projections, Andrew's Monotone Chain convex hull, exact concave segment-in-polygon, self-intersection-safe polygon inflation, 3D A\* NFZ + overflight planner, 2D wind-triangle energy + 6S LiPo voltage-sag physics, optical GSD math, and ROS 2 `nav_msgs/Path` / QGC / MAVLink / GeoJSON exporters.
+* [`src/drone_ops/adapters/`](src/drone_ops/adapters/) — `DroneAdapter` HAL (`DigitalTwinAdapter`, closed-loop `MavlinkAdapter` with SHA-256 signing, `UDP/TCP/Serial`, hardware geofence upload & EKF/BMS/RF decoding, `Ros2BridgeAdapter` with `rel_alt` AGL datum tracking, fail-closed `HttpCompanionAdapter`, and HTTP/RTSP `CameraManager`).
+* [`ros2/drone_ops_ros2_bridge/`](ros2/drone_ops_ros2_bridge/) — Installable `ament_python` ROS 2 `rclpy` companion node bridging MAVROS2 topics (`/mavros/state`, `/mavros/global_position/global`, `/mavros/global_position/rel_alt`, `/mavros/global_position/raw/satellites`, `/mavros/battery`, `/mavros/extended_state`, `/mavros/local_position/velocity_local`) and mission/RTL/E-STOP services (`/drone_ops/start_mission`, `/drone_ops/rtl`, `/drone_ops/estop`).
 * [`src/drone_ops/sites/`](src/drone_ops/sites/) — Global industrial site presets (Rotterdam, Mojave Solar, Singapore Port) + scenario resolution.
 * [`src/drone_ops/perception/`](src/drone_ops/perception/) — Physics perception quality gate (Laplacian variance, glare, darkness, GSD) and multimodal VLM/CV engine (`gemini-4-hydrogen` Interactions API, Ollama, OpenAI-compat, offline CV).
-* [`src/drone_ops/agents/`](src/drone_ops/agents/) — Closed-loop `Dispatch -> Perception+Recovery+Memory -> Incident+Append-Only Audit` orchestrator and grounded AI Log Debugger.
+* [`src/drone_ops/agents/`](src/drone_ops/agents/) & [`src/drone_ops/storage.py`](src/drone_ops/storage.py) — Closed-loop `Dispatch -> Perception+Recovery+Memory -> Incident+Audit` orchestrator, schema-safe append-only SHA-256 ledger verification, and grounded AI Log Debugger.
 * [`src/drone_ops/api/app.py`](src/drone_ops/api/app.py) — FastAPI REST + `/ws/live` WebSocket + `/metrics` backend.
 * [`frontend/`](frontend/) — React 19 + TypeScript + Vite console with interactive 2D Tactical + 3D Spatial AR twin, Trajectory Replay Scrubber, Daylight/Calm Dusk/Night themes, compiled into [`src/drone_ops/ui/dist/`](src/drone_ops/ui/dist/).
 * [`tests/`](tests/) — 51 automated tests covering geometry, 3D A\* corridors, 2D wind-triangle + 6S LiPo physics, closed-loop MAVLink v2 (signing, ACK, geofence, EKF/BMS/RF), ROS 2 `rosbridge` & `rel_alt` datum safety, fail-closed camera/companion, schema-safe SHA-256 ledger verification, HMAC, FSM, EventBus, RBAC, EXIF upload, and spatial memory guards.
