@@ -104,8 +104,9 @@ def plan_collision_free_route(
     perimeter: list[GeoPoint],
     nfzs: list[NoFlyZone],
     cruise_speed_mps: float = 10.0,
+    max_overflight_alt_m: float | None = None,
 ) -> FlightPlan:
-    """Compute an obstacle-avoiding outbound & RTH flight plan in local ENU meters."""
+    """Compute an obstacle-avoiding 3D outbound & RTH flight plan in local ENU meters."""
     direct_m = haversine_m(origin.lat, origin.lon, target.lat, target.lon)
     origin_enu = (0.0, 0.0)
     target_enu = latlon_to_enu(target.lat, target.lon, origin.lat, origin.lon)
@@ -143,6 +144,108 @@ def plan_collision_free_route(
                 reason=f"Target is inside restricted airspace '{nfz.name}' ({nfz.nfz_id}).",
             )
 
+    def _try_overflight_3d() -> FlightPlan | None:
+        if max_overflight_alt_m is None or not segment_inside_polygon(origin_enu, target_enu, perimeter_enu):
+            return None
+        blocking = [
+            nfz
+            for nfz, inf_poly in zip(active_nfzs, inflated_polys, strict=True)
+            if segment_intersects_polygon(origin_enu, target_enu, inf_poly)
+        ]
+        if not blocking:
+            return None
+        needed_alt = round(max(n.max_alt_m for n in blocking) + 10.0, 1)
+        if needed_alt > max_overflight_alt_m or needed_alt <= inspection_alt_m:
+            return None
+        high_nfzs = [n for n in nfzs if n.min_alt_m <= needed_alt <= n.max_alt_m]
+        for n in high_nfzs:
+            high_poly = inflate_polygon_enu(polygon_to_enu(n.polygon, origin.lat, origin.lon), max(2.0, n.buffer_m))
+            if segment_intersects_polygon(origin_enu, target_enu, high_poly):
+                return None
+
+        hdg_out = bearing_deg(origin.lat, origin.lon, target.lat, target.lon)
+        hdg_rth = bearing_deg(target.lat, target.lon, origin.lat, origin.lon)
+        avoided = [n.nfz_id for n in blocking]
+        wps = [
+            Waypoint(
+                seq=1,
+                lat=origin.lat,
+                lon=origin.lon,
+                alt_m=needed_alt,
+                speed_mps=round(cruise_speed_mps, 1),
+                action="TAKEOFF",
+                gimbal_pitch_deg=-30.0,
+                heading_deg=hdg_out,
+            ),
+            Waypoint(
+                seq=2,
+                lat=target.lat,
+                lon=target.lon,
+                alt_m=needed_alt,
+                speed_mps=round(cruise_speed_mps, 1),
+                action="WAYPOINT",
+                gimbal_pitch_deg=-35.0,
+                heading_deg=hdg_out,
+            ),
+            Waypoint(
+                seq=3,
+                lat=target.lat,
+                lon=target.lon,
+                alt_m=round(inspection_alt_m, 1),
+                speed_mps=0.0,
+                action="INSPECT",
+                gimbal_pitch_deg=-45.0,
+                heading_deg=hdg_out,
+            ),
+        ]
+        rth_wps = [
+            Waypoint(
+                seq=1,
+                lat=target.lat,
+                lon=target.lon,
+                alt_m=needed_alt,
+                speed_mps=round(cruise_speed_mps, 1),
+                action="WAYPOINT",
+                gimbal_pitch_deg=-20.0,
+                heading_deg=hdg_rth,
+            ),
+            Waypoint(
+                seq=2,
+                lat=origin.lat,
+                lon=origin.lon,
+                alt_m=needed_alt,
+                speed_mps=round(cruise_speed_mps, 1),
+                action="RTH",
+                gimbal_pitch_deg=-20.0,
+                heading_deg=hdg_rth,
+            ),
+            Waypoint(
+                seq=3,
+                lat=origin.lat,
+                lon=origin.lon,
+                alt_m=0.0,
+                speed_mps=0.0,
+                action="LAND",
+                gimbal_pitch_deg=-90.0,
+                heading_deg=0.0,
+            ),
+        ]
+        return FlightPlan(
+            waypoints=wps,
+            rth_waypoints=rth_wps,
+            direct_distance_m=direct_m,
+            routed_distance_m=direct_m,
+            total_roundtrip_m=round(direct_m * 2.0, 2),
+            detour_applied=True,
+            avoided_nfz_ids=avoided,
+            min_nfz_clearance_m=10.0,
+            valid=True,
+            reason=(
+                f"3D altitude overflight at {needed_alt:.1f}m AGL clearing {', '.join(avoided)} "
+                f"ceiling ({direct_m:.1f}m direct)."
+            ),
+        )
+
     # Check if direct straight-line route is completely clear of inflated NFZs
     direct_clear = segment_inside_polygon(origin_enu, target_enu, perimeter_enu) and not any(
         segment_intersects_polygon(origin_enu, target_enu, poly) for poly in inflated_polys
@@ -161,18 +264,33 @@ def plan_collision_free_route(
             inflated_polys,
             vertex_polys,
         )
-        # Fallback to raw NFZ avoidance if endpoint sits inside a buffer margin
+        # Per-NFZ buffer relaxation ONLY for NFZs whose buffer touches origin or target
         if enu_path is None:
-            raw_vertex_polys = [inflate_polygon_enu(raw, 4.0) for raw in raw_polys]
+            relaxed_obstacles: list[list[Point2D]] = []
+            relaxed_vertices: list[list[Point2D]] = []
+            for raw, inf_poly, vtx_poly in zip(raw_polys, inflated_polys, vertex_polys, strict=True):
+                touches_endpoint = (
+                    point_in_polygon_2d(origin_enu, inf_poly)
+                    or point_in_polygon_2d(target_enu, inf_poly)
+                )
+                if touches_endpoint:
+                    relaxed_obstacles.append(inflate_polygon_enu(raw, 2.0))
+                    relaxed_vertices.append(inflate_polygon_enu(raw, 4.0))
+                else:
+                    relaxed_obstacles.append(inf_poly)
+                    relaxed_vertices.append(vtx_poly)
             enu_path = _build_visibility_and_route(
                 origin_enu,
                 target_enu,
                 perimeter_enu,
-                raw_polys,
-                raw_vertex_polys,
+                relaxed_obstacles,
+                relaxed_vertices,
             )
 
         if enu_path is None:
+            overflight = _try_overflight_3d()
+            if overflight is not None:
+                return overflight
             return FlightPlan(
                 direct_distance_m=direct_m,
                 routed_distance_m=0.0,
@@ -180,6 +298,14 @@ def plan_collision_free_route(
                 valid=False,
                 reason="No collision-free corridor exists around No-Fly Zones within site perimeter.",
             )
+
+        routed_candidate = sum(
+            _dist(enu_path[i], enu_path[i + 1]) for i in range(len(enu_path) - 1)
+        )
+        if max_overflight_alt_m is not None and direct_m > 1.0 and routed_candidate > direct_m * 1.4:
+            overflight = _try_overflight_3d()
+            if overflight is not None:
+                return overflight
 
         detour_applied = len(enu_path) > 2
         avoided_ids = [

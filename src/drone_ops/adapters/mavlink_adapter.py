@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import socket
 import struct
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from drone_ops.adapters.base import AdapterError, DroneAdapter, TickCallback
+from drone_ops.flight.physics import filter_wind_samples
 from drone_ops.models import (
     AirframeProfile,
     AlarmWebhook,
@@ -20,26 +23,32 @@ from drone_ops.models import (
     utc_now_iso,
 )
 
-# MAVLink v2 CRC_EXTRA lookup for core telemetry, mission, and command messages
+# MAVLink v2 CRC_EXTRA lookup for core telemetry, mission handshake, wind, and command messages
 MAVLINK_CRC_EXTRA: dict[int, int] = {
-    0: 50,    # HEARTBEAT
-    1: 124,   # SYS_STATUS
-    24: 24,   # GPS_RAW_INT
-    33: 104,  # GLOBAL_POSITION_INT
-    44: 221,  # MISSION_COUNT
-    73: 38,   # MISSION_ITEM_INT
-    74: 20,   # VFR_HUD
-    76: 152,  # COMMAND_LONG
-    77: 143,  # COMMAND_ACK
+    0: 50,     # HEARTBEAT
+    1: 124,    # SYS_STATUS
+    24: 24,    # GPS_RAW_INT
+    33: 104,   # GLOBAL_POSITION_INT
+    40: 230,   # MISSION_REQUEST
+    44: 221,   # MISSION_COUNT
+    47: 153,   # MISSION_ACK
+    51: 196,   # MISSION_REQUEST_INT
+    73: 38,    # MISSION_ITEM_INT
+    74: 20,    # VFR_HUD
+    76: 152,   # COMMAND_LONG
+    77: 143,   # COMMAND_ACK
+    231: 105,  # WIND_COV
 }
 
 MAV_CMD_NAV_WAYPOINT = 16
 MAV_CMD_NAV_RETURN_TO_LAUNCH = 20
 MAV_CMD_NAV_LAND = 21
 MAV_CMD_NAV_TAKEOFF = 22
+MAV_CMD_DO_FLIGHTTERMINATION = 185
+MAV_CMD_DO_REPOSITION = 192
 MAV_CMD_DO_MOUNT_CONTROL = 205
-MAV_CMD_COMPONENT_ARM_DISARM = 400
 MAV_CMD_MISSION_START = 300
+MAV_CMD_COMPONENT_ARM_DISARM = 400
 
 
 def mavlink_crc_x25(data: bytes, crc_extra: int) -> int:
@@ -129,19 +138,29 @@ def _pad_payload(payload: bytes, expected_len: int) -> bytes:
 
 
 class MavlinkAdapter(DroneAdapter):
-    """Live PX4 / ArduPilot / Gazebo SITL MAVLink v2 UDP adapter."""
+    """Live PX4 / ArduPilot / Gazebo SITL MAVLink v2 UDP adapter with mission handshake & GCS heartbeat."""
 
     name = "mavlink"
     is_live_hardware = True
 
-    def __init__(self, uri: str = "udp:0.0.0.0:14540", start_listener: bool = True) -> None:
+    def __init__(
+        self,
+        uri: str = "udp:0.0.0.0:14540",
+        start_listener: bool = True,
+        handshake_timeout_s: float = 0.6,
+        initial_request_wait_s: float = 0.15,
+    ) -> None:
         self.uri = uri
+        self.handshake_timeout_s = handshake_timeout_s
+        self.initial_request_wait_s = initial_request_wait_s
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
         self._seq = 0
         self._sock: socket.socket | None = None
         self._peer_addr: tuple[str, int] | None = None
         self._stop_evt = threading.Event()
         self._thread: threading.Thread | None = None
+        self._hb_thread: threading.Thread | None = None
         self._estop_active = False
 
         # Live vehicle state populated from incoming MAVLink frames
@@ -158,8 +177,18 @@ class MavlinkAdapter(DroneAdapter):
         self._voltage_v: float = 0.0
         self._gps_sats: int = 0
         self._hdop: float = 9.9
+        self._wind_kmh: float | None = None
+        self._wind_dir_deg: float | None = None
         self._frames_rx: int = 0
         self._frames_tx: int = 0
+        self._gcs_heartbeats_tx: int = 0
+
+        # Handshake & ACK tracking
+        self._requested_seqs: deque[int] = deque()
+        self._last_mission_ack: int | None = None
+        self._mission_ack_seq: int = 0
+        self._last_command_ack: dict[str, int] | None = None
+        self._handshake_mode: str = "idle"
 
         if start_listener:
             self._start_udp_listener()
@@ -181,6 +210,8 @@ class MavlinkAdapter(DroneAdapter):
             self._sock = sock
             self._thread = threading.Thread(target=self._rx_loop, daemon=True)
             self._thread.start()
+            self._hb_thread = threading.Thread(target=self._gcs_heartbeat_loop, daemon=True)
+            self._hb_thread.start()
         except OSError:
             self._sock = None
 
@@ -188,7 +219,8 @@ class MavlinkAdapter(DroneAdapter):
         while not self._stop_evt.is_set() and self._sock is not None:
             try:
                 data, addr = self._sock.recvfrom(4096)
-                self._peer_addr = addr
+                with self._lock:
+                    self._peer_addr = addr
                 for frame in parse_mavlink_v2(data):
                     self.ingest_frame(frame)
             except TimeoutError:
@@ -196,9 +228,23 @@ class MavlinkAdapter(DroneAdapter):
             except OSError:
                 break
 
+    def _gcs_heartbeat_loop(self) -> None:
+        """Emit 1 Hz MAVLink GCS HEARTBEAT whenever a vehicle peer is active to prevent GCS failsafe."""
+        while not self._stop_evt.wait(1.0):
+            with self._lock:
+                peer = self._peer_addr
+                sock = self._sock
+            if peer is not None and sock is not None:
+                # MAV_TYPE_GCS=6, MAV_AUTOPILOT_INVALID=8, base_mode=0, custom_mode=0, system_status=4
+                hb = struct.pack("<IBBBBB", 0, 6, 8, 0, 0, 4)
+                with contextlib.suppress(OSError):
+                    self._send_packet(0, hb)
+                    with self._lock:
+                        self._gcs_heartbeats_tx += 1
+
     def ingest_frame(self, frame: MavlinkFrame) -> None:
-        """Decode incoming MAVLink v2 telemetry frame into live vehicle state."""
-        with self._lock:
+        """Decode incoming MAVLink v2 telemetry, handshake, and ACK frames into live vehicle state."""
+        with self._cond:
             self._frames_rx += 1
             self._target_sysid = frame.sysid
             if frame.msgid == 0:  # HEARTBEAT
@@ -230,11 +276,36 @@ class MavlinkAdapter(DroneAdapter):
                 self._groundspeed_mps = round(((vx / 100.0) ** 2 + (vy / 100.0) ** 2) ** 0.5, 2)
                 if hdg_cdeg != 65535:
                     self._heading_deg = round(hdg_cdeg / 100.0, 1)
+            elif frame.msgid in (40, 51):  # MISSION_REQUEST / MISSION_REQUEST_INT
+                p = _pad_payload(frame.payload, 4)
+                req_seq = struct.unpack_from("<H", p, 0)[0]
+                self._requested_seqs.append(req_seq)
+                self._cond.notify_all()
+            elif frame.msgid == 47:  # MISSION_ACK
+                p = _pad_payload(frame.payload, 3)
+                ack_type = struct.unpack_from("<B", p, 2)[0]
+                self._last_mission_ack = int(ack_type)
+                self._mission_ack_seq += 1
+                self._cond.notify_all()
             elif frame.msgid == 74:  # VFR_HUD
                 p = _pad_payload(frame.payload, 20)
                 _, groundspeed, _, _, heading, _ = struct.unpack("<ffffHh", p[:20])
                 self._groundspeed_mps = round(groundspeed, 2)
                 self._heading_deg = float(heading)
+            elif frame.msgid == 77:  # COMMAND_ACK
+                p = _pad_payload(frame.payload, 3)
+                cmd, result = struct.unpack_from("<HB", p, 0)
+                self._last_command_ack = {"command": int(cmd), "result": int(result)}
+                self._cond.notify_all()
+            elif frame.msgid == 231:  # WIND_COV
+                p = _pad_payload(frame.payload, 16)
+                _, wx, wy = struct.unpack_from("<Qff", p, 0)
+                speed_mps = math.hypot(wx, wy)
+                self._wind_kmh = round(speed_mps * 3.6, 2)
+                if speed_mps > 0.05:
+                    # Wind vector is direction wind blows TOWARD in NED (x=North, y=East); FROM is +180
+                    to_deg = math.degrees(math.atan2(wy, wx))
+                    self._wind_dir_deg = round((to_deg + 180.0) % 360.0, 1)
 
     def _send_packet(self, msgid: int, payload: bytes) -> None:
         with self._lock:
@@ -262,6 +333,10 @@ class MavlinkAdapter(DroneAdapter):
                 "heartbeat_age_s": age,
                 "frames_rx": self._frames_rx,
                 "frames_tx": self._frames_tx,
+                "gcs_heartbeats_tx": self._gcs_heartbeats_tx,
+                "handshake_mode": self._handshake_mode,
+                "last_mission_ack": self._last_mission_ack,
+                "last_command_ack": self._last_command_ack,
                 "armed": self._armed,
                 "estop_active": self._estop_active,
                 "lat": self._lat,
@@ -269,6 +344,7 @@ class MavlinkAdapter(DroneAdapter):
                 "alt_m": self._alt_m,
                 "battery_pct": self._battery_pct,
                 "gps_sats": self._gps_sats,
+                "wind_kmh": self._wind_kmh,
             }
 
     def close(self) -> None:
@@ -281,6 +357,13 @@ class MavlinkAdapter(DroneAdapter):
     def read_preflight_telemetry(self, site: SiteProfile, alarm: AlarmWebhook) -> TelemetrySnapshot:
         age = self._heartbeat_age_s()
         connected = age is not None and age <= 5.0
+        wind_kmh = self._wind_kmh if self._wind_kmh is not None else 0.0
+        gust_spread = 0.0
+        if alarm.wind_samples_kmh:
+            wind_kmh, gust_spread, _ = filter_wind_samples(alarm.wind_samples_kmh)
+        elif alarm.wind_kmh_override is not None:
+            wind_kmh = float(alarm.wind_kmh_override)
+
         with self._lock:
             return TelemetrySnapshot(
                 dock_id=site.dock_id,
@@ -289,7 +372,8 @@ class MavlinkAdapter(DroneAdapter):
                 dock_online=connected,
                 battery_pct=self._battery_pct if connected else 0.0,
                 voltage_v=self._voltage_v if connected else 0.0,
-                wind_kmh=alarm.wind_kmh_override or 0.0,
+                wind_kmh=wind_kmh,
+                wind_gust_spread_kmh=gust_spread,
                 altitude_m=self._alt_m,
                 groundspeed_mps=self._groundspeed_mps,
                 lat=self._lat or site.dock_home.lat,
@@ -304,16 +388,46 @@ class MavlinkAdapter(DroneAdapter):
                 timestamp=utc_now_iso(),
             )
 
-    def _send_command_long(self, command: int, p1: float = 0, p2: float = 0, p3: float = 0, p7: float = 0) -> None:
+    def _send_command_long(
+        self,
+        command: int,
+        p1: float = 0.0,
+        p2: float = 0.0,
+        p3: float = 0.0,
+        p4: float = 0.0,
+        p5: float = 0.0,
+        p6: float = 0.0,
+        p7: float = 0.0,
+    ) -> None:
         payload = struct.pack(
             "<fffffffHBBB",
-            p1, p2, p3, 0.0, 0.0, 0.0, p7,
+            p1, p2, p3, p4, p5, p6, p7,
             command,
             self._target_sysid,
             self._target_compid,
             0,
         )
         self._send_packet(76, payload)
+
+    def _pack_mission_item_int(self, seq: int, wp: Any) -> bytes:
+        cmd = MAV_CMD_NAV_TAKEOFF if wp.action == "TAKEOFF" else MAV_CMD_NAV_WAYPOINT
+        return struct.pack(
+            "<ffffiifHHBBBBB",
+            0.0,
+            2.0,
+            0.0,
+            wp.heading_deg,
+            int(wp.lat * 1e7),
+            int(wp.lon * 1e7),
+            float(wp.alt_m),
+            seq,
+            cmd,
+            self._target_sysid,
+            self._target_compid,
+            3,  # MAV_FRAME_GLOBAL_RELATIVE_ALT
+            1 if seq == 0 else 0,
+            1,
+        )
 
     def execute_flight(
         self,
@@ -327,29 +441,53 @@ class MavlinkAdapter(DroneAdapter):
         if age is None or age > 5.0:
             raise AdapterError(f"MAVLink vehicle offline on {self.uri} (no HEARTBEAT in last 5s)")
 
-        # Upload MISSION_COUNT + MISSION_ITEM_INT frames over MAVLink v2
         wps = plan.waypoints
+        if not wps:
+            raise AdapterError("Flight plan has zero waypoints")
+
+        with self._cond:
+            self._requested_seqs.clear()
+            prev_ack_seq = self._mission_ack_seq
+            self._last_mission_ack = None
+
+        # MAVLink Mission Upload Protocol: send MISSION_COUNT (44)
         self._send_packet(44, struct.pack("<HBB", len(wps), self._target_sysid, self._target_compid))
-        for seq, wp in enumerate(wps):
-            cmd = MAV_CMD_NAV_TAKEOFF if wp.action == "TAKEOFF" else MAV_CMD_NAV_WAYPOINT
-            payload = struct.pack(
-                "<ffffiifHHBBBBB",
-                0.0,
-                2.0,
-                0.0,
-                wp.heading_deg,
-                int(wp.lat * 1e7),
-                int(wp.lon * 1e7),
-                float(wp.alt_m),
-                seq,
-                cmd,
-                self._target_sysid,
-                self._target_compid,
-                3,  # MAV_FRAME_GLOBAL_RELATIVE_ALT
-                1 if seq == 0 else 0,  # current
-                1,  # autocontinue
+
+        # Wait for initial MISSION_REQUEST_INT (51) / MISSION_REQUEST (40)
+        with self._cond:
+            self._cond.wait_for(
+                lambda: len(self._requested_seqs) > 0 or self._mission_ack_seq > prev_ack_seq,
+                timeout=self.initial_request_wait_s,
             )
-            self._send_packet(73, payload)
+            got_handshake = len(self._requested_seqs) > 0
+
+        if got_handshake:
+            sent_seqs: set[int] = set()
+            deadline = time.time() + self.handshake_timeout_s
+            while time.time() < deadline:
+                with self._cond:
+                    if self._mission_ack_seq > prev_ack_seq:
+                        break
+                    if not self._requested_seqs:
+                        rem = deadline - time.time()
+                        if rem <= 0:
+                            break
+                        self._cond.wait(timeout=min(0.08, rem))
+                        continue
+                    req_seq = self._requested_seqs.popleft()
+                if 0 <= req_seq < len(wps):
+                    self._send_packet(73, self._pack_mission_item_int(req_seq, wps[req_seq]))
+                    sent_seqs.add(req_seq)
+            with self._lock:
+                self._handshake_mode = (
+                    "mission_protocol_ack" if self._last_mission_ack == 0 else "mission_protocol_handshake"
+                )
+        else:
+            # Passive peer fallback (e.g., simple UDP telemetry sinks without mission protocol responder)
+            with self._lock:
+                self._handshake_mode = "push_fallback"
+            for seq, wp in enumerate(wps):
+                self._send_packet(73, self._pack_mission_item_int(seq, wp))
 
         # Arm + Start Mission
         self._send_command_long(MAV_CMD_COMPONENT_ARM_DISARM, p1=1.0)
@@ -378,6 +516,16 @@ class MavlinkAdapter(DroneAdapter):
         airframe: AirframeProfile,
         on_tick: TickCallback | None = None,
     ) -> TelemetrySnapshot:
+        # Command vehicle 3D reposition (MAV_CMD_DO_REPOSITION = 192) + gimbal pitch (MAV_CMD_DO_MOUNT_CONTROL = 205)
+        self._send_command_long(
+            MAV_CMD_DO_REPOSITION,
+            p1=-1.0,
+            p2=1.0,
+            p4=current.heading_deg,
+            p5=current.lat,
+            p6=current.lon,
+            p7=float(target_alt_m),
+        )
         self._send_command_long(MAV_CMD_DO_MOUNT_CONTROL, p1=target_gimbal_pitch_deg, p7=2.0)
         snap = current.model_copy(
             update={

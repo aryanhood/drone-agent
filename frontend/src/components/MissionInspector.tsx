@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Download, Eye, ShieldAlert, Sparkles, X } from "lucide-react";
+import { Check, CheckCircle2, Download, Eye, ShieldAlert, Sparkles, X, XCircle } from "lucide-react";
 import type { MissionRecord, TelemetrySnapshot } from "../types";
 
 interface MissionInspectorProps {
@@ -19,9 +19,9 @@ export function humanVerdictLabel(verdict: string): string {
     case "SUPPRESSED_FALSE_POSITIVE":
       return "Known False Alarm (Silenced)";
     case "AWAITING_APPROVAL":
-      return "Waiting for Your Approval";
+      return "Waiting for Approval";
     case "ABORTED_PREFLIGHT":
-      return "Flight Stopped for Safety";
+      return "Flight Blocked for Safety";
     case "PERCEPTION_HOLD":
       return "Camera View Unclear — Held";
     case "ESTOP_ABORTED":
@@ -49,6 +49,7 @@ export function MissionInspector({
   onReject,
   onPinMemory,
 }: MissionInspectorProps) {
+  const [subTab, setSubTab] = useState<"overview" | "safety" | "trace" | "exports">("overview");
   const [showInitialFrame, setShowInitialFrame] = useState(false);
   const [fbNote, setFbNote] = useState("");
   const [ttlHours, setTtlHours] = useState<string>("");
@@ -56,6 +57,7 @@ export function MissionInspector({
 
   useEffect(() => {
     setShowInitialFrame(false);
+    setSubTab("overview");
     if (mission) {
       setFbNote(
         mission.alarm.zone_id.includes("cracker") || mission.alarm.zone_id.includes("reefer")
@@ -70,12 +72,12 @@ export function MissionInspector({
       <div className="panel">
         <div className="panel-head">
           <span className="panel-title">
-            <Eye size={18} color="var(--accent)" /> Inspection Report
+            <Eye size={17} color="var(--accent)" /> Inspection Report
           </span>
         </div>
         <div className="panel-body">
           <div className="empty-state">
-            Choose a mission on the right, click anywhere on the map, or upload a drone photo to see the live inspection report.
+            Launch a mission on the right, click anywhere on the 2D airspace map, or upload an aerial photo to inspect live telemetry and verification.
           </div>
         </div>
       </div>
@@ -90,14 +92,17 @@ export function MissionInspector({
       ? activeVision.frame_name
       : `/frames/${encodeURIComponent(activeVision.frame_name)}`
     : null;
+  const maxLat = mission.traces?.length
+    ? Math.max(1, ...mission.traces.map((t) => t.latency_ms))
+    : 1;
 
   return (
     <div className="panel">
       <div className="panel-head">
         <span className="panel-title">
-          <Eye size={18} color="var(--accent)" /> Inspection Report
+          <Eye size={17} color="var(--accent)" /> Inspection Report
         </span>
-        <span className="mono" style={{ fontSize: 13, color: "var(--subtext)" }}>
+        <span className="mono" style={{ fontSize: 12.5, color: "var(--subtext)" }}>
           {mission.mission_id} · {mission.total_latency_ms} ms
         </span>
       </div>
@@ -118,38 +123,15 @@ export function MissionInspector({
               <span className={badgeClass(mission.final_verdict)}>
                 {humanVerdictLabel(mission.final_verdict)}
               </span>
-              <span className="mono" style={{ fontSize: 12.5, color: "var(--subtext)" }}>
+              <span className="mono" style={{ fontSize: 12, color: "var(--subtext)" }}>
                 {mission.final_verdict}
               </span>
             </div>
-
-            {mission.flight_plan?.valid && (
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                <a
-                  className="btn btn-sm"
-                  href={`/api/v1/missions/${encodeURIComponent(mission.mission_id)}/export/qgc`}
-                  download
-                >
-                  <Download size={13} /> QGC .plan
-                </a>
-                <a
-                  className="btn btn-sm"
-                  href={`/api/v1/missions/${encodeURIComponent(mission.mission_id)}/export/waypoints`}
-                  download
-                >
-                  <Download size={13} /> .waypoints
-                </a>
-                <a
-                  className="btn btn-sm"
-                  href={`/api/v1/missions/${encodeURIComponent(mission.mission_id)}/export/geojson`}
-                  download
-                >
-                  <Download size={13} /> GeoJSON
-                </a>
-              </div>
-            )}
+            <span className="mono" style={{ fontSize: 12, color: "var(--subtext)" }}>
+              {mission.adapter_used.toUpperCase()} · {mission.autonomy_mode}
+            </span>
           </div>
-          <div style={{ fontSize: 14.5, color: "var(--text)" }}>{mission.summary}</div>
+          <div style={{ fontSize: 14, color: "var(--text)" }}>{mission.summary}</div>
         </div>
 
         {mission.final_verdict === "AWAITING_APPROVAL" && (
@@ -160,192 +142,373 @@ export function MissionInspector({
             <div style={{ display: "flex", gap: 8 }}>
               <button
                 type="button"
-                className="btn btn-success"
+                className="btn btn-success btn-sm"
                 onClick={() => onApprove(mission.mission_id)}
               >
-                <Check size={15} /> Approve &amp; Launch
+                <Check size={14} /> Approve &amp; Launch
               </button>
               <button
                 type="button"
-                className="btn btn-estop"
+                className="btn btn-estop btn-sm"
                 onClick={() => onReject(mission.mission_id)}
               >
-                <X size={15} /> Cancel
+                <X size={14} /> Cancel
               </button>
             </div>
           </div>
         )}
 
-        <div className="telemetry-grid">
-          <div className="metric-cell">
-            <div className="metric-k">Wind Speed</div>
-            <div className="metric-v">{tel.wind_kmh} km/h</div>
-            <div className="metric-sub">Gust Δ {tel.wind_gust_spread_kmh} km/h</div>
-          </div>
-          <div className="metric-cell">
-            <div className="metric-k">Battery Reserve</div>
-            <div className="metric-v">
-              {tel.battery_pct}%
-              {mission.energy_budget ? ` → ${mission.energy_budget.projected_landing_battery_pct}%` : ""}
-            </div>
-            <div className="metric-sub">State: {tel.state}</div>
-          </div>
-          <div className="metric-cell">
-            <div className="metric-k">Altitude &amp; Detail</div>
-            <div className="metric-v">
-              {tel.altitude_m} m · {tel.camera_mode.toUpperCase()}
-            </div>
-            <div className="metric-sub">
-              {activeVision ? `GSD ${activeVision.quality.gsd_cm_px} cm/px · Glare ${Math.round(activeVision.quality.glare_ratio * 100)}%` : "Preflight"}
-            </div>
-          </div>
-          <div className="metric-cell">
-            <div className="metric-k">Flight Path</div>
-            <div className="metric-v">
-              {mission.flight_plan?.valid
-                ? `${mission.flight_plan.routed_distance_m.toFixed(0)} m`
-                : "Blocked"}
-            </div>
-            <div className="metric-sub">
-              {mission.flight_plan?.valid
-                ? mission.flight_plan.detour_applied
-                  ? `Detour (${mission.flight_plan.min_nfz_clearance_m.toFixed(0)}m clear)`
-                  : "Direct corridor"
-                : mission.dispatch.reason_code}
-            </div>
-          </div>
+        <div className="sub-tabs" role="tablist">
+          <button
+            type="button"
+            className={`tab-btn ${subTab === "overview" ? "active" : ""}`}
+            onClick={() => setSubTab("overview")}
+          >
+            Overview &amp; Feed
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${subTab === "safety" ? "active" : ""}`}
+            onClick={() => setSubTab("safety")}
+          >
+            Safety &amp; Energy ({mission.dispatch.checks.length})
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${subTab === "trace" ? "active" : ""}`}
+            onClick={() => setSubTab("trace")}
+          >
+            Agent Trace ({mission.traces.length})
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${subTab === "exports" ? "active" : ""}`}
+            onClick={() => setSubTab("exports")}
+          >
+            Exports (ROS 2 / QGC)
+          </button>
         </div>
 
-        {mission.recovery_attempts.length > 0 && (
-          <div className="recovery-box">
-            <div
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 10,
-              }}
-            >
-              <div>
-                <Sparkles size={15} style={{ verticalAlign: "middle", marginRight: 6, color: "var(--accent)" }} />
-                <strong>Auto-Recovered View:</strong>{" "}
-                {mission.recovery_attempts[mission.recovery_attempts.length - 1].action_taken}
+        {subTab === "overview" && (
+          <>
+            <div className="telemetry-grid">
+              <div className="metric-cell">
+                <div className="metric-k">Wind Speed</div>
+                <div className="metric-v">{tel.wind_kmh} km/h</div>
+                <div className="metric-sub">Gust Δ {tel.wind_gust_spread_kmh} km/h</div>
               </div>
-              {mission.initial_vision && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setShowInitialFrame((s) => !s)}
-                >
-                  {showInitialFrame ? "View Clear Thermal Frame" : "View Initial Glare Frame"}
-                </button>
-              )}
+              <div className="metric-cell">
+                <div className="metric-k">Battery Reserve</div>
+                <div className="metric-v">
+                  {tel.battery_pct}%
+                  {mission.energy_budget ? ` → ${mission.energy_budget.projected_landing_battery_pct}%` : ""}
+                </div>
+                <div className="metric-sub">State: {tel.state}</div>
+              </div>
+              <div className="metric-cell">
+                <div className="metric-k">Altitude &amp; Optics</div>
+                <div className="metric-v">
+                  {tel.altitude_m} m · {tel.camera_mode.toUpperCase()}
+                </div>
+                <div className="metric-sub">
+                  {activeVision
+                    ? `GSD ${activeVision.quality.gsd_cm_px} cm/px · Glare ${Math.round(activeVision.quality.glare_ratio * 100)}%`
+                    : "Preflight"}
+                </div>
+              </div>
+              <div className="metric-cell">
+                <div className="metric-k">Flight Path</div>
+                <div className="metric-v">
+                  {mission.flight_plan?.valid
+                    ? `${mission.flight_plan.routed_distance_m.toFixed(0)} m`
+                    : "Blocked"}
+                </div>
+                <div className="metric-sub">
+                  {mission.flight_plan?.valid
+                    ? mission.flight_plan.detour_applied
+                      ? `Detour (${mission.flight_plan.min_nfz_clearance_m.toFixed(0)}m clear)`
+                      : "Direct corridor"
+                    : mission.dispatch.reason_code}
+                </div>
+              </div>
             </div>
-          </div>
-        )}
 
-        <div className="frame-wrap" style={{ marginTop: 14 }}>
-          {frameSrc ? (
-            <>
-              <img src={frameSrc} alt="Aerial EO/Thermal inspection frame" />
-              {activeVision?.bbox && activeVision.bbox.length === 4 && (
+            {mission.recovery_attempts.length > 0 && (
+              <div className="recovery-box">
                 <div
-                  className="bbox-overlay"
                   style={{
-                    left: `${(activeVision.bbox[0] / 960) * 100}%`,
-                    top: `${(activeVision.bbox[1] / 540) * 100}%`,
-                    width: `${(activeVision.bbox[2] / 960) * 100}%`,
-                    height: `${(activeVision.bbox[3] / 540) * 100}%`,
+                    display: "flex",
+                    flexWrap: "wrap",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 10,
                   }}
                 >
-                  <div className="bbox-label">
-                    {activeVision.label} ({Math.round(activeVision.confidence * 100)}%)
+                  <div>
+                    <Sparkles size={15} style={{ verticalAlign: "middle", marginRight: 6, color: "var(--accent)" }} />
+                    <strong>Auto-Recovered View:</strong>{" "}
+                    {mission.recovery_attempts[mission.recovery_attempts.length - 1].action_taken}
                   </div>
+                  {mission.initial_vision && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setShowInitialFrame((s) => !s)}
+                    >
+                      {showInitialFrame ? "View Clear Thermal Frame" : "View Initial Glare Frame"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="frame-wrap" style={{ marginTop: 14 }}>
+              {frameSrc ? (
+                <>
+                  <img src={frameSrc} alt="Aerial EO/Thermal inspection frame" />
+                  <div className="frame-hud-chip">
+                    {activeVision?.camera_mode.toUpperCase()} · {activeVision?.quality.altitude_m}m · GSD{" "}
+                    {activeVision?.quality.gsd_cm_px} cm/px
+                  </div>
+                  {activeVision?.bbox && activeVision.bbox.length === 4 && (
+                    <div
+                      className="bbox-overlay"
+                      style={{
+                        left: `${(activeVision.bbox[0] / 960) * 100}%`,
+                        top: `${(activeVision.bbox[1] / 540) * 100}%`,
+                        width: `${(activeVision.bbox[2] / 960) * 100}%`,
+                        height: `${(activeVision.bbox[3] / 540) * 100}%`,
+                      }}
+                    >
+                      <div className="bbox-label">
+                        {activeVision.label} ({Math.round(activeVision.confidence * 100)}%)
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="empty-state">
+                  Drone remained docked safely ({mission.dispatch.reason_code}).
                 </div>
               )}
-            </>
-          ) : (
-            <div className="empty-state">
-              Drone stayed safely inside the dock ({mission.dispatch.reason_code}).
             </div>
-          )}
-        </div>
 
-        <div
-          className="mono"
-          style={{
-            fontSize: 12,
-            color: "var(--subtext)",
-            marginTop: 10,
-            wordBreak: "break-all",
-          }}
-        >
-          Audit Seal: {mission.audit_sha256.slice(0, 24)}... · Vision:{" "}
-          {activeVision ? activeVision.provider : "n/a"}
-        </div>
-
-        {mission.final_verdict === "VERIFIED_INCIDENT" && (
-          <div className="feedback-box">
-            <div style={{ fontWeight: 700, fontSize: 14.5, marginBottom: 4 }}>
-              <ShieldAlert size={15} style={{ verticalAlign: "middle", marginRight: 6 }} />
-              Not a Real Threat? Silence Future Alerts Here
+            <div
+              className="mono"
+              style={{
+                fontSize: 12,
+                color: "var(--subtext)",
+                marginTop: 10,
+                wordBreak: "break-all",
+              }}
+            >
+              Audit Seal: {mission.audit_sha256.slice(0, 24)}... · Vision:{" "}
+              {activeVision ? activeVision.provider : "n/a"}
             </div>
-            <p style={{ fontSize: 13.5, color: "var(--subtext)", marginBottom: 10 }}>
-              Pin this spot to the site&apos;s GPS memory so routine steam vents or authorized work won&apos;t wake operators again.
+
+            {mission.final_verdict === "VERIFIED_INCIDENT" && (
+              <div className="feedback-box">
+                <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>
+                  <ShieldAlert size={15} style={{ verticalAlign: "middle", marginRight: 6 }} />
+                  Not a Real Threat? Silence Future Alerts Here
+                </div>
+                <p style={{ fontSize: 13, color: "var(--subtext)", marginBottom: 10 }}>
+                  Pin this spot to the site&apos;s GPS memory so routine steam vents or authorized work won&apos;t wake operators again.
+                </p>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <input
+                    type="text"
+                    value={fbNote}
+                    onChange={(e) => setFbNote(e.target.value)}
+                    style={{
+                      flex: "1 1 220px",
+                      minHeight: 38,
+                      background: "var(--surface)",
+                      border: "1px solid var(--border-strong)",
+                      borderRadius: 9,
+                      color: "var(--text)",
+                      padding: "7px 11px",
+                      fontSize: 13.5,
+                    }}
+                  />
+                  <input
+                    type="number"
+                    placeholder="TTL (hrs)"
+                    value={ttlHours}
+                    onChange={(e) => setTtlHours(e.target.value)}
+                    style={{
+                      width: 108,
+                      minHeight: 38,
+                      background: "var(--surface)",
+                      border: "1px solid var(--border-strong)",
+                      borderRadius: 9,
+                      color: "var(--text)",
+                      padding: "7px 11px",
+                      fontSize: 13.5,
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-coral btn-sm"
+                    disabled={pinning || !fbNote.trim()}
+                    onClick={async () => {
+                      setPinning(true);
+                      try {
+                        await onPinMemory(
+                          mission.mission_id,
+                          fbNote.trim(),
+                          ttlHours ? Number(ttlHours) : null
+                        );
+                      } finally {
+                        setPinning(false);
+                      }
+                    }}
+                  >
+                    Pin to GPS Memory
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {subTab === "safety" && (
+          <div className="stack">
+            {mission.energy_budget && (
+              <div className="telemetry-grid" style={{ marginTop: 4 }}>
+                <div className="metric-cell">
+                  <div className="metric-k">Est. Flight Time</div>
+                  <div className="metric-v">{mission.energy_budget.estimated_flight_time_s}s</div>
+                  <div className="metric-sub">
+                    Min GS {mission.energy_budget.min_groundspeed_mps ?? "—"} m/s
+                  </div>
+                </div>
+                <div className="metric-cell">
+                  <div className="metric-k">Crab Angle</div>
+                  <div className="metric-v">{mission.energy_budget.max_crab_angle_deg ?? 0}°</div>
+                  <div className="metric-sub">
+                    {mission.energy_budget.wind_triangle_feasible === false
+                      ? "Infeasible wind"
+                      : "Wind triangle OK"}
+                  </div>
+                </div>
+                <div className="metric-cell">
+                  <div className="metric-k">Total Drain</div>
+                  <div className="metric-v">{mission.energy_budget.total_drain_pct}%</div>
+                  <div className="metric-sub">
+                    Out {mission.energy_budget.outbound_drain_pct}% · RTH {mission.energy_budget.rth_drain_pct}%
+                  </div>
+                </div>
+                <div className="metric-cell">
+                  <div className="metric-k">Landing Reserve</div>
+                  <div className="metric-v">{mission.energy_budget.projected_landing_battery_pct}%</div>
+                  <div className="metric-sub">Req ≥ {mission.energy_budget.reserve_required_pct}%</div>
+                </div>
+              </div>
+            )}
+
+            {mission.dispatch.checks.length === 0 ? (
+              <div className="empty-state">No preflight dispatch gate checks recorded for this upload.</div>
+            ) : (
+              mission.dispatch.checks.map((chk) => (
+                <div key={chk.rule} className="check-row">
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    {chk.passed ? (
+                      <CheckCircle2 size={16} color="var(--success)" />
+                    ) : (
+                      <XCircle size={16} color="var(--danger)" />
+                    )}
+                    <span className="mono" style={{ fontWeight: 600 }}>
+                      {chk.rule}
+                    </span>
+                  </div>
+                  <div className="mono" style={{ fontSize: 12.5, color: "var(--subtext)" }}>
+                    {String(chk.observed)} (limit {String(chk.limit)})
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {subTab === "trace" && (
+          <div className="stack">
+            {mission.traces.map((t) => {
+              const pct = Math.max(5, Math.round((t.latency_ms / maxLat) * 100));
+              return (
+                <div key={`${t.step_index}-${t.action}`} className="card">
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                      fontSize: 13,
+                    }}
+                  >
+                    <span>
+                      <strong style={{ color: "var(--accent-text)" }}>{t.agent}</strong> · {t.action}
+                    </span>
+                    <span className="mono" style={{ color: "var(--subtext)", fontSize: 12 }}>
+                      {t.latency_ms} ms · {t.status}
+                    </span>
+                  </div>
+                  <div className="trace-bar-bg">
+                    <div className="trace-bar" style={{ width: `${pct}%` }} />
+                  </div>
+                  <details>
+                    <summary style={{ cursor: "pointer", fontSize: 12.5, color: "var(--subtext)" }}>
+                      View technical inputs &amp; outputs
+                    </summary>
+                    <pre>{JSON.stringify({ inputs: t.inputs, outputs: t.outputs }, null, 2)}</pre>
+                  </details>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {subTab === "exports" && (
+          <div className="stack">
+            <p style={{ fontSize: 13.5, color: "var(--subtext)" }}>
+              Export collision-free mission waypoints and geofences directly to ROS 2 navigation stacks, QGroundControl, MAVLink autopilots, or GIS tools.
             </p>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <input
-                type="text"
-                value={fbNote}
-                onChange={(e) => setFbNote(e.target.value)}
-                style={{
-                  flex: "1 1 220px",
-                  minHeight: 40,
-                  background: "var(--surface)",
-                  border: "1px solid var(--border-strong)",
-                  borderRadius: 10,
-                  color: "var(--text)",
-                  padding: "8px 12px",
-                  fontSize: 14,
-                }}
-              />
-              <input
-                type="number"
-                placeholder="TTL (hrs)"
-                value={ttlHours}
-                onChange={(e) => setTtlHours(e.target.value)}
-                style={{
-                  width: 112,
-                  minHeight: 40,
-                  background: "var(--surface)",
-                  border: "1px solid var(--border-strong)",
-                  borderRadius: 10,
-                  color: "var(--text)",
-                  padding: "8px 12px",
-                  fontSize: 14,
-                }}
-              />
-              <button
-                type="button"
-                className="btn btn-coral"
-                disabled={pinning || !fbNote.trim()}
-                onClick={async () => {
-                  setPinning(true);
-                  try {
-                    await onPinMemory(
-                      mission.mission_id,
-                      fbNote.trim(),
-                      ttlHours ? Number(ttlHours) : null
-                    );
-                  } finally {
-                    setPinning(false);
-                  }
-                }}
-              >
-                Pin to GPS Memory
-              </button>
-            </div>
+            {mission.flight_plan?.valid ? (
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                <a
+                  className="btn btn-primary"
+                  href={`/api/v1/missions/${encodeURIComponent(mission.mission_id)}/export/ros2`}
+                  download
+                >
+                  <Download size={14} /> ROS 2 nav_msgs/Path
+                </a>
+                <a
+                  className="btn"
+                  href={`/api/v1/missions/${encodeURIComponent(mission.mission_id)}/export/qgc`}
+                  download
+                >
+                  <Download size={14} /> QGC .plan
+                </a>
+                <a
+                  className="btn"
+                  href={`/api/v1/missions/${encodeURIComponent(mission.mission_id)}/export/waypoints`}
+                  download
+                >
+                  <Download size={14} /> MAVLink .waypoints
+                </a>
+                <a
+                  className="btn"
+                  href={`/api/v1/missions/${encodeURIComponent(mission.mission_id)}/export/geojson`}
+                  download
+                >
+                  <Download size={14} /> GeoJSON
+                </a>
+              </div>
+            ) : (
+              <div className="empty-state">
+                No flight trajectory generated ({mission.dispatch.reason_code}).
+              </div>
+            )}
           </div>
         )}
       </div>

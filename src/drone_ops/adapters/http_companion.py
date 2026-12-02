@@ -31,13 +31,13 @@ class HttpCompanionAdapter(DroneAdapter):
         self.secret = secret
         self._estop_active = False
 
-    def _headers(self, body: dict[str, Any] | None = None) -> dict[str, str]:
+    def _signed_request(self, body: dict[str, Any]) -> tuple[bytes, dict[str, str]]:
+        raw = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
         headers = {"Content-Type": "application/json"}
-        if self.secret and body is not None:
-            raw = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        if self.secret:
             sig = hmac.new(self.secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
             headers["X-DroneOps-Signature"] = f"sha256={sig}"
-        return headers
+        return raw, headers
 
     def get_status(self) -> dict[str, Any]:
         if not self.base_url:
@@ -121,8 +121,9 @@ class HttpCompanionAdapter(DroneAdapter):
         if not self.base_url:
             raise AdapterError("Companion URL not configured")
         payload = {"site_id": site.site_id, "alarm_id": alarm.alarm_id, "flight_plan": plan.model_dump()}
+        raw, headers = self._signed_request(payload)
         with httpx.Client(timeout=10.0) as client:
-            resp = client.post(f"{self.base_url}/mission", json=payload, headers=self._headers(payload))
+            resp = client.post(f"{self.base_url}/mission", content=raw, headers=headers)
             resp.raise_for_status()
         snap = TelemetrySnapshot.model_validate(resp.json())
         if on_tick:
@@ -145,8 +146,9 @@ class HttpCompanionAdapter(DroneAdapter):
             "gimbal_pitch_deg": target_gimbal_pitch_deg,
             "camera_mode": target_camera_mode,
         }
+        raw, headers = self._signed_request(payload)
         with httpx.Client(timeout=6.0) as client:
-            resp = client.post(f"{self.base_url}/reposition", json=payload, headers=self._headers(payload))
+            resp = client.post(f"{self.base_url}/reposition", content=raw, headers=headers)
             resp.raise_for_status()
         snap = TelemetrySnapshot.model_validate(resp.json())
         if on_tick:
@@ -162,8 +164,9 @@ class HttpCompanionAdapter(DroneAdapter):
     ) -> list[TelemetrySnapshot]:
         if self.base_url:
             try:
+                raw, headers = self._signed_request({})
                 with httpx.Client(timeout=5.0) as client:
-                    client.post(f"{self.base_url}/rth", json={}, headers=self._headers({}))
+                    client.post(f"{self.base_url}/rth", content=raw, headers=headers)
             except Exception:
                 pass
         snap = current.model_copy(
@@ -177,8 +180,9 @@ class HttpCompanionAdapter(DroneAdapter):
         self._estop_active = True
         if self.base_url:
             try:
+                raw, headers = self._signed_request({})
                 with httpx.Client(timeout=3.0) as client:
-                    client.post(f"{self.base_url}/estop", json={}, headers=self._headers({}))
+                    client.post(f"{self.base_url}/estop", content=raw, headers=headers)
             except Exception as exc:
                 return {"adapter": self.name, "estop_active": True, "remote_error": str(exc)}
         return {"adapter": self.name, "estop_active": True}

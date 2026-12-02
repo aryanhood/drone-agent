@@ -60,6 +60,7 @@ def build_dispatch_agent(adapter_provider: Any):
                 perimeter=site.perimeter,
                 nfzs=site.no_fly_zones,
                 cruise_speed_mps=site.airframe.cruise_speed_mps,
+                max_overflight_alt_m=safety.max_inspection_alt_m,
             )
             state.flight_plan = plan
             span["outputs"] = {
@@ -205,6 +206,17 @@ def build_dispatch_agent(adapter_provider: Any):
                     go=False,
                     reason_code="C2_LINK_DEGRADED",
                     summary=f"Preflight blocked: C2 link quality {preflight.link_quality_pct:.0f}% below {safety.min_link_quality_pct:.0f}%.",
+                    checks=checks,
+                )
+                state.final_verdict = "ABORTED_PREFLIGHT"
+            elif not energy.wind_triangle_feasible:
+                decision = DispatchDecision(
+                    go=False,
+                    reason_code="WIND_TRIANGLE_INFEASIBLE",
+                    summary=(
+                        f"Preflight blocked: crosswind/headwind at {preflight.wind_kmh:.1f} km/h exceeds "
+                        f"airframe max airspeed ({site.airframe.max_airspeed_mps:.1f} m/s)."
+                    ),
                     checks=checks,
                 )
                 state.final_verdict = "ABORTED_PREFLIGHT"

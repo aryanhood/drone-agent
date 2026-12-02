@@ -10,7 +10,7 @@ from typing import Any
 from drone_ops.agents.graph import MissionState
 from drone_ops.config import Settings
 from drone_ops.integrations.flinks import FlinkDispatcher
-from drone_ops.models import AuditVerification, DebugAnswer, MissionRecord
+from drone_ops.models import AuditVerification, DebugAnswer, LedgerEntry, MissionRecord, utc_now_iso
 from drone_ops.observability import append_trace_jsonl
 from drone_ops.storage import OpsStore
 
@@ -66,29 +66,128 @@ def compute_audit_sha256(state: MissionState) -> str:
     )
 
 
+def compute_ledger_hash(
+    prev_hash: str,
+    entry_type: str,
+    mission_id: str | None,
+    site_id: str | None,
+    actor: str,
+    payload: dict[str, Any],
+    created_at: str,
+) -> str:
+    """Compute SHA-256 hash for an immutable append-only ledger entry."""
+    canonical_obj = {
+        "prev_hash": prev_hash,
+        "entry_type": entry_type,
+        "mission_id": mission_id,
+        "site_id": site_id,
+        "actor": actor,
+        "payload": payload,
+        "created_at": created_at,
+    }
+    encoded = json.dumps(canonical_obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def append_ledger_block(
+    store: OpsStore,
+    entry_type: str,
+    payload: dict[str, Any],
+    mission_id: str | None = None,
+    site_id: str | None = None,
+    actor: str = "system",
+) -> LedgerEntry:
+    """Append a tamper-evident block to the immutable `audit_ledger` table."""
+    prev_hash = store.get_latest_ledger_hash()
+    created_at = utc_now_iso()
+    entry_hash = compute_ledger_hash(
+        prev_hash=prev_hash,
+        entry_type=entry_type,
+        mission_id=mission_id,
+        site_id=site_id,
+        actor=actor,
+        payload=payload,
+        created_at=created_at,
+    )
+    entry = LedgerEntry(
+        entry_type=entry_type,  # type: ignore[arg-type]
+        mission_id=mission_id,
+        site_id=site_id,
+        actor=actor,
+        prev_hash=prev_hash,
+        entry_hash=entry_hash,
+        payload=payload,
+        created_at=created_at,
+    )
+    return store.append_ledger_entry(entry)
+
+
 def verify_mission_chain(store: OpsStore) -> AuditVerification:
-    """Walk the persisted mission ledger from GENESIS and verify every SHA-256 hash link."""
+    """Walk both the finalized mission chain and append-only audit ledger from GENESIS."""
     missions = store.list_missions_chronological()
+    ledger = store.list_ledger_chronological()
+
+    expected_ledger_prev = "GENESIS"
+    for entry in ledger:
+        if entry.prev_hash != expected_ledger_prev:
+            return AuditVerification(
+                valid=False,
+                checked_missions=len(missions),
+                head_hash="GENESIS",
+                broken_at_mission_id=entry.mission_id,
+                details=(
+                    f"Append-only ledger link break at {entry.entry_id}: "
+                    f"expected prev={expected_ledger_prev[:12]}..., found {entry.prev_hash[:12]}..."
+                ),
+                checked_ledger_entries=entry.seq,
+                ledger_head_hash=expected_ledger_prev,
+            )
+        recomputed_l = compute_ledger_hash(
+            prev_hash=entry.prev_hash,
+            entry_type=entry.entry_type,
+            mission_id=entry.mission_id,
+            site_id=entry.site_id,
+            actor=entry.actor,
+            payload=entry.payload,
+            created_at=entry.created_at,
+        )
+        if recomputed_l != entry.entry_hash:
+            return AuditVerification(
+                valid=False,
+                checked_missions=len(missions),
+                head_hash="GENESIS",
+                broken_at_mission_id=entry.mission_id,
+                details=f"Ledger block digest mismatch at {entry.entry_id} ({entry.entry_type}).",
+                checked_ledger_entries=entry.seq,
+                ledger_head_hash=expected_ledger_prev,
+            )
+        expected_ledger_prev = entry.entry_hash
+
     if not missions:
         return AuditVerification(
             valid=True,
             checked_missions=0,
             head_hash="GENESIS",
             details="Ledger empty at GENESIS; zero tampering detected.",
+            checked_ledger_entries=len(ledger),
+            ledger_head_hash=expected_ledger_prev,
         )
 
     expected_prev = "GENESIS"
-    for m in missions:
-        if m.prev_audit_sha256 != expected_prev:
+    for idx, m in enumerate(missions, start=1):
+        is_pending = m.prev_audit_sha256 == "PENDING" or m.final_verdict == "AWAITING_APPROVAL"
+        if not is_pending and m.prev_audit_sha256 != expected_prev:
             return AuditVerification(
                 valid=False,
-                checked_missions=missions.index(m) + 1,
+                checked_missions=idx,
                 head_hash=expected_prev,
                 broken_at_mission_id=m.mission_id,
                 details=(
                     f"Chain link break at {m.mission_id}: expected prev_audit_sha256={expected_prev[:12]}..., "
                     f"found {m.prev_audit_sha256[:12]}..."
                 ),
+                checked_ledger_entries=len(ledger),
+                ledger_head_hash=expected_ledger_prev,
             )
         recomputed = compute_mission_hash(
             prev_hash=m.prev_audit_sha256,
@@ -107,18 +206,26 @@ def verify_mission_chain(store: OpsStore) -> AuditVerification:
         if recomputed != m.audit_sha256:
             return AuditVerification(
                 valid=False,
-                checked_missions=missions.index(m) + 1,
+                checked_missions=idx,
                 head_hash=expected_prev,
                 broken_at_mission_id=m.mission_id,
                 details=f"Payload digest mismatch at {m.mission_id}: record was modified outside pipeline.",
+                checked_ledger_entries=len(ledger),
+                ledger_head_hash=expected_ledger_prev,
             )
-        expected_prev = m.audit_sha256
+        if not is_pending:
+            expected_prev = m.audit_sha256
 
     return AuditVerification(
         valid=True,
         checked_missions=len(missions),
         head_hash=expected_prev,
-        details=f"Verified {len(missions)} mission record(s) from GENESIS to {expected_prev[:16]}...",
+        details=(
+            f"Verified {len(missions)} mission record(s) and {len(ledger)} ledger block(s) "
+            f"from GENESIS to {expected_prev[:16]}..."
+        ),
+        checked_ledger_entries=len(ledger),
+        ledger_head_hash=expected_ledger_prev,
     )
 
 
@@ -129,19 +236,17 @@ def build_incident_agent(store: OpsStore, flinks: FlinkDispatcher):
         assert state.dispatch is not None and state.telemetry is not None
         rec = state.recorder
 
-        # Set prev_audit_sha256 only if not already chained (e.g. first save or approved re-run)
-        if state.prev_audit_sha256 == "GENESIS":
-            existing = store.get_mission(state.mission_id)
-            if existing:
-                state.prev_audit_sha256 = existing.prev_audit_sha256
-            else:
-                state.prev_audit_sha256 = store.get_latest_audit_hash()
+        if state.final_verdict == "AWAITING_APPROVAL":
+            state.prev_audit_sha256 = "PENDING"
+        else:
+            state.prev_audit_sha256 = store.get_latest_audit_hash()
 
         with rec.span("incident_agent", "compute_chained_audit_sha256") as span:
             audit_hash = compute_audit_sha256(state)
             state.audit_sha256 = audit_hash
             span["outputs"] = {
-                "prev_audit_sha256": state.prev_audit_sha256[:16] + ("..." if state.prev_audit_sha256 != "GENESIS" else ""),
+                "prev_audit_sha256": state.prev_audit_sha256[:16]
+                + ("..." if state.prev_audit_sha256 not in ("GENESIS", "PENDING") else ""),
                 "audit_sha256": audit_hash,
             }
 
@@ -211,6 +316,50 @@ def build_incident_agent(store: OpsStore, flinks: FlinkDispatcher):
             flink_delivery=state.flink_delivery,
         )
         store.save_mission(record)
+        if state.final_verdict == "AWAITING_APPROVAL":
+            append_ledger_block(
+                store=store,
+                entry_type="MISSION_QUEUED",
+                mission_id=record.mission_id,
+                site_id=record.site_id,
+                actor="system",
+                payload={
+                    "zone_id": record.alarm.zone_id,
+                    "alarm_id": record.alarm.alarm_id,
+                    "mission_audit_sha256": record.audit_sha256,
+                },
+            )
+        else:
+            if state.approval_status == "APPROVED":
+                append_ledger_block(
+                    store=store,
+                    entry_type="MISSION_APPROVED",
+                    mission_id=record.mission_id,
+                    site_id=record.site_id,
+                    actor="operator",
+                    payload={"zone_id": record.alarm.zone_id},
+                )
+            elif record.final_verdict == "REJECTED_BY_OPERATOR":
+                append_ledger_block(
+                    store=store,
+                    entry_type="MISSION_REJECTED",
+                    mission_id=record.mission_id,
+                    site_id=record.site_id,
+                    actor="operator",
+                    payload={"zone_id": record.alarm.zone_id},
+                )
+            append_ledger_block(
+                store=store,
+                entry_type="MISSION_COMPLETED",
+                mission_id=record.mission_id,
+                site_id=record.site_id,
+                actor="system",
+                payload={
+                    "final_verdict": record.final_verdict,
+                    "mission_audit_sha256": record.audit_sha256,
+                    "prev_audit_sha256": record.prev_audit_sha256,
+                },
+            )
         append_trace_jsonl(state.settings.traces_path, record)
         state.record = record
         return state

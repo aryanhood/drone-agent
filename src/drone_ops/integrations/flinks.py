@@ -15,10 +15,23 @@ from drone_ops.models import FlinkDelivery, utc_now_iso
 from drone_ops.storage import OpsStore
 
 
+def canonical_json_bytes(payload: dict[str, Any]) -> bytes:
+    """Serialize payload into deterministic canonical UTF-8 JSON bytes."""
+    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
 def sign_payload(payload: dict[str, Any], secret: str) -> str:
     """Compute canonical HMAC-SHA256 signature for enterprise Flink webhook verification."""
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hmac.new(secret.encode("utf-8"), canonical, hashlib.sha256).hexdigest()
+    return hmac.new(secret.encode("utf-8"), canonical_json_bytes(payload), hashlib.sha256).hexdigest()
+
+
+def verify_payload_signature(raw_body: bytes, signature_header: str, secret: str) -> bool:
+    """Verify an incoming `X-Flink-Signature` (`sha256=<hex>`) against exact raw HTTP body bytes."""
+    sig = signature_header.strip()
+    if sig.lower().startswith("sha256="):
+        sig = sig[7:].strip()
+    expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected)
 
 
 class FlinkDispatcher:
@@ -36,7 +49,10 @@ class FlinkDispatcher:
         target_url: str | None = None,
     ) -> FlinkDelivery:
         url = (target_url or self.settings.flink_webhook_url).strip()
-        signature = sign_payload(payload, self.settings.flink_webhook_secret)
+        raw_bytes = canonical_json_bytes(payload)
+        signature = hmac.new(
+            self.settings.flink_webhook_secret.encode("utf-8"), raw_bytes, hashlib.sha256
+        ).hexdigest()
         t0 = time.perf_counter()
 
         # Local mock VMS writes directly to SQLite to avoid loopback HTTP deadlocks
@@ -66,7 +82,7 @@ class FlinkDispatcher:
         for attempt in range(3):
             try:
                 with httpx.Client(timeout=5.0) as client:
-                    resp = client.post(url, json=payload, headers=headers)
+                    resp = client.post(url, content=raw_bytes, headers=headers)
                 status_code = resp.status_code
                 if 200 <= resp.status_code < 300:
                     return FlinkDelivery(

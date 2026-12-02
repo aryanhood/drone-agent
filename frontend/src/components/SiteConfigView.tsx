@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Download, MapPin, Plus, Shield, Trash2 } from "lucide-react";
 import type { MemoryEntry, NoFlyZone, SiteProfile } from "../types";
 
@@ -39,6 +39,15 @@ export function SiteConfigView({
   const [nfzLat, setNfzLat] = useState(String((activeSite.dock_home.lat + 0.0008).toFixed(5)));
   const [nfzLon, setNfzLon] = useState(String((activeSite.dock_home.lon + 0.0008).toFixed(5)));
   const [nfzBuf, setNfzBuf] = useState("20");
+
+  useEffect(() => {
+    setMaxWind(String(activeSite.safety.max_wind_kmh));
+    setMinBat(String(activeSite.safety.min_launch_battery_pct));
+    setMaxAlt(String(activeSite.safety.max_inspection_alt_m));
+    setMaxGsd(String(activeSite.safety.max_gsd_cm_px));
+    setNfzLat(String((activeSite.dock_home.lat + 0.0008).toFixed(5)));
+    setNfzLon(String((activeSite.dock_home.lon + 0.0008).toFixed(5)));
+  }, [activeSite.site_id, activeSite.dock_home.lat, activeSite.dock_home.lon, activeSite.safety]);
 
   const handleCreateSite = async (e: React.FormEvent) => {
     e.preventDefault();

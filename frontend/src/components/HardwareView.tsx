@@ -1,21 +1,31 @@
-import { useState } from "react";
-import { Cpu, Terminal, Webhook } from "lucide-react";
-import type { FleetConfig, FleetStatus } from "../types";
+import { useEffect, useState } from "react";
+import { Activity, Cpu, Terminal, Webhook } from "lucide-react";
+import type { FleetConfig, FleetStatus, SystemFsmStatus } from "../types";
 
 interface HardwareViewProps {
   fleetStatus: FleetStatus;
   vmsEvents: Array<Record<string, any>>;
+  systemFsm: SystemFsmStatus | null;
   onSaveConfig: (cfg: FleetConfig) => Promise<void>;
 }
 
-export function HardwareView({ fleetStatus, vmsEvents, onSaveConfig }: HardwareViewProps) {
+export function HardwareView({ fleetStatus, vmsEvents, systemFsm, onSaveConfig }: HardwareViewProps) {
   const [adapter, setAdapter] = useState<FleetConfig["drone_adapter"]>(
     fleetStatus.config.drone_adapter
   );
   const [mavUri, setMavUri] = useState(fleetStatus.config.mavlink_uri);
+  const [ros2Url, setRos2Url] = useState(fleetStatus.config.ros2_bridge_url || "ws://127.0.0.1:9090");
   const [compUrl, setCompUrl] = useState(fleetStatus.config.companion_url);
   const [camUrl, setCamUrl] = useState(fleetStatus.config.camera_snapshot_url);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setAdapter(fleetStatus.config.drone_adapter);
+    setMavUri(fleetStatus.config.mavlink_uri);
+    setRos2Url(fleetStatus.config.ros2_bridge_url || "ws://127.0.0.1:9090");
+    setCompUrl(fleetStatus.config.companion_url);
+    setCamUrl(fleetStatus.config.camera_snapshot_url);
+  }, [fleetStatus.config]);
 
   return (
     <div className="two-col">
@@ -23,7 +33,7 @@ export function HardwareView({ fleetStatus, vmsEvents, onSaveConfig }: HardwareV
         <div className="panel">
           <div className="panel-head">
             <span className="panel-title">
-              <Cpu size={18} color="var(--accent)" /> Drone Hardware Connection
+              <Cpu size={17} color="var(--accent)" /> Drone Hardware &amp; ROS 2 HAL
             </span>
             <span className={`badge ${fleetStatus.adapter_status.connected ? "badge-suppressed" : "badge-abort"}`}>
               {Boolean(fleetStatus.adapter_status.connected) ? "Connected" : "Offline"}
@@ -38,28 +48,41 @@ export function HardwareView({ fleetStatus, vmsEvents, onSaveConfig }: HardwareV
               >
                 <option value="digital_twin">Digital Twin Simulator (Built-in Physics)</option>
                 <option value="mavlink">MAVLink v2 UDP (PX4 / ArduPilot / SITL)</option>
-                <option value="http_companion">HTTP Companion Bridge (DJI Cloud / ROS 2)</option>
+                <option value="ros2_bridge">ROS 2 Bridge (rosbridge WebSocket + MAVROS2)</option>
+                <option value="http_companion">HTTP Companion Bridge (HMAC-Signed Edge Gateway)</option>
               </select>
             </div>
-            <div className="field">
-              <label>MAVLink v2 UDP Address</label>
-              <input value={mavUri} onChange={(e) => setMavUri(e.target.value)} />
+            <div className="row-2">
+              <div className="field">
+                <label>MAVLink v2 UDP Address</label>
+                <input value={mavUri} onChange={(e) => setMavUri(e.target.value)} />
+              </div>
+              <div className="field">
+                <label>ROS 2 Bridge WebSocket URL</label>
+                <input
+                  placeholder="ws://127.0.0.1:9090"
+                  value={ros2Url}
+                  onChange={(e) => setRos2Url(e.target.value)}
+                />
+              </div>
             </div>
-            <div className="field">
-              <label>Companion Bridge URL</label>
-              <input
-                placeholder="http://192.168.1.50:9000"
-                value={compUrl}
-                onChange={(e) => setCompUrl(e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label>Live Camera Snapshot URL (Optional)</label>
-              <input
-                placeholder="http://192.168.1.51/snapshot.jpg"
-                value={camUrl}
-                onChange={(e) => setCamUrl(e.target.value)}
-              />
+            <div className="row-2">
+              <div className="field">
+                <label>HTTP Companion Bridge URL</label>
+                <input
+                  placeholder="http://192.168.1.50:9000"
+                  value={compUrl}
+                  onChange={(e) => setCompUrl(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label>Live Camera Snapshot URL</label>
+                <input
+                  placeholder="http://192.168.1.51/snapshot.jpg"
+                  value={camUrl}
+                  onChange={(e) => setCamUrl(e.target.value)}
+                />
+              </div>
             </div>
             <button
               type="button"
@@ -72,6 +95,7 @@ export function HardwareView({ fleetStatus, vmsEvents, onSaveConfig }: HardwareV
                     ...fleetStatus.config,
                     drone_adapter: adapter,
                     mavlink_uri: mavUri,
+                    ros2_bridge_url: ros2Url,
                     companion_url: compUrl,
                     camera_snapshot_url: camUrl,
                   });
@@ -84,7 +108,7 @@ export function HardwareView({ fleetStatus, vmsEvents, onSaveConfig }: HardwareV
             </button>
 
             <details style={{ marginTop: 14 }}>
-              <summary style={{ cursor: "pointer", fontSize: 13.5, color: "var(--subtext)" }}>
+              <summary style={{ cursor: "pointer", fontSize: 13, color: "var(--subtext)" }}>
                 View Raw Adapter Diagnostics
               </summary>
               <pre>{JSON.stringify(fleetStatus.adapter_status, null, 2)}</pre>
@@ -95,12 +119,100 @@ export function HardwareView({ fleetStatus, vmsEvents, onSaveConfig }: HardwareV
         <div className="panel">
           <div className="panel-head">
             <span className="panel-title">
-              <Terminal size={18} color="var(--accent)" /> CLI &amp; MCP Server Commands
+              <Activity size={17} color="var(--accent)" /> Aircraft FSM &amp; EventBus Telemetry
+            </span>
+            {systemFsm && (
+              <span className="badge badge-info mono">FSM: {systemFsm.fsm.state}</span>
+            )}
+          </div>
+          <div className="panel-body">
+            {systemFsm ? (
+              <div className="stack">
+                <div className="telemetry-grid" style={{ margin: 0 }}>
+                  <div className="metric-cell">
+                    <div className="metric-k">Aircraft State</div>
+                    <div className="metric-v">{systemFsm.fsm.state}</div>
+                    <div className="metric-sub">
+                      {systemFsm.fsm.estop_active ? "E-STOP Latched" : "Ready"}
+                    </div>
+                  </div>
+                  <div className="metric-cell">
+                    <div className="metric-k">FSM Transitions</div>
+                    <div className="metric-v">{systemFsm.fsm.transition_count}</div>
+                    <div className="metric-sub">Deterministic guard</div>
+                  </div>
+                  <div className="metric-cell">
+                    <div className="metric-k">Bus Messages</div>
+                    <div className="metric-v">{systemFsm.event_bus.total_published}</div>
+                    <div className="metric-sub">Typed pub/sub</div>
+                  </div>
+                  <div className="metric-cell">
+                    <div className="metric-k">VLM Engine</div>
+                    <div className="metric-v" style={{ fontSize: 13 }}>
+                      {fleetStatus.vlm_provider.split(" ")[0]}
+                    </div>
+                    <div className="metric-sub">{fleetStatus.vlm_provider}</div>
+                  </div>
+                </div>
+                <details>
+                  <summary style={{ cursor: "pointer", fontSize: 13, color: "var(--subtext)" }}>
+                    Inspect EventBus Topic Counts &amp; FSM History
+                  </summary>
+                  <pre>{JSON.stringify(systemFsm, null, 2)}</pre>
+                </details>
+              </div>
+            ) : (
+              <div className="empty-state">Loading FSM &amp; EventBus status...</div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="stack">
+        <div className="panel">
+          <div className="panel-head">
+            <span className="panel-title">
+              <Webhook size={17} color="var(--accent)" /> Outbound Signed Alert Webhooks ({vmsEvents.length})
+            </span>
+          </div>
+          <div className="panel-body stack">
+            {vmsEvents.length === 0 ? (
+              <div className="empty-state">No alert webhooks sent yet.</div>
+            ) : (
+              vmsEvents.slice(0, 10).map((ev) => (
+                <div key={ev.delivery_id} className="card">
+                  <div
+                    style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}
+                  >
+                    <span className="badge badge-suppressed">HTTP {ev.status_code}</span>
+                    <span className="mono" style={{ fontSize: 12, color: "var(--subtext)" }}>
+                      {ev.event_type}
+                    </span>
+                  </div>
+                  <div className="mono" style={{ fontSize: 12, color: "var(--subtext)", marginTop: 6 }}>
+                    HMAC-SHA256: {String(ev.signature_sha256).slice(0, 28)}...
+                  </div>
+                  <details>
+                    <summary style={{ cursor: "pointer", fontSize: 12.5, color: "var(--subtext)", marginTop: 6 }}>
+                      Inspect Signed Payload
+                    </summary>
+                    <pre>{JSON.stringify(ev.payload, null, 2)}</pre>
+                  </details>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        <div className="panel">
+          <div className="panel-head">
+            <span className="panel-title">
+              <Terminal size={17} color="var(--accent)" /> ROS 2, CLI &amp; MCP Commands
             </span>
           </div>
           <div className="panel-body">
-            <p style={{ fontSize: 14, color: "var(--subtext)", marginBottom: 10 }}>
-              Connect AI agents via MCP 2.x or export mission files directly from the command line:
+            <p style={{ fontSize: 13.5, color: "var(--subtext)", marginBottom: 10 }}>
+              Run the ROS 2 companion node, verify the cryptographic ledger, or export mission paths:
             </p>
             <pre
               className="mono"
@@ -109,49 +221,16 @@ export function HardwareView({ fleetStatus, vmsEvents, onSaveConfig }: HardwareV
                 padding: 12,
                 borderRadius: 10,
                 border: "1px solid var(--border)",
-                fontSize: 13,
+                fontSize: 12.5,
+                overflowX: "auto",
               }}
             >
-{`drone-ops mcp
+{`ros2 run drone_ops_ros2_bridge drone_ops_bridge
+drone-ops export-plan <MISSION_ID> --format ros2
 drone-ops verify-audit
-drone-ops export-plan <MISSION_ID> --format qgc`}
+drone-ops mcp`}
             </pre>
           </div>
-        </div>
-      </div>
-
-      <div className="panel">
-        <div className="panel-head">
-          <span className="panel-title">
-            <Webhook size={18} color="var(--accent)" /> Outbound Alert Webhooks ({vmsEvents.length})
-          </span>
-        </div>
-        <div className="panel-body stack">
-          {vmsEvents.length === 0 ? (
-            <div className="empty-state">No alert webhooks sent yet.</div>
-          ) : (
-            vmsEvents.slice(0, 12).map((ev) => (
-              <div key={ev.delivery_id} className="card">
-                <div
-                  style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}
-                >
-                  <span className="badge badge-suppressed">HTTP {ev.status_code}</span>
-                  <span className="mono" style={{ fontSize: 12.5, color: "var(--subtext)" }}>
-                    {ev.event_type}
-                  </span>
-                </div>
-                <div className="mono" style={{ fontSize: 12.5, color: "var(--subtext)", marginTop: 6 }}>
-                  HMAC-SHA256: {String(ev.signature_sha256).slice(0, 28)}...
-                </div>
-                <details>
-                  <summary style={{ cursor: "pointer", fontSize: 13, color: "var(--subtext)", marginTop: 6 }}>
-                    Inspect Signed Payload
-                  </summary>
-                  <pre>{JSON.stringify(ev.payload, null, 2)}</pre>
-                </details>
-              </div>
-            ))
-          )}
         </div>
       </div>
     </div>

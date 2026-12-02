@@ -1,7 +1,8 @@
-import { Activity, MapPin, Moon, OctagonAlert, ShieldCheck, Sliders, Sun } from "lucide-react";
+import { Activity, MapPin, Moon, OctagonAlert, ShieldCheck, Sliders, Sun, Sunset } from "lucide-react";
 import type { FleetConfig, SiteProfile } from "../types";
 
 export type AppView = "ops" | "sites" | "hardware" | "audit";
+export type ThemeMode = "light" | "dusk" | "dark";
 
 interface TopBarProps {
   view: AppView;
@@ -11,8 +12,8 @@ interface TopBarProps {
   onSelectSite: (siteId: string) => void;
   fleetConfig: FleetConfig;
   onAutonomyChange: (mode: FleetConfig["autonomy_mode"]) => void;
-  theme: "light" | "dark";
-  onToggleTheme: () => void;
+  theme: ThemeMode;
+  onCycleTheme: () => void;
   onTriggerEstop: () => void;
   onClearEstop: () => void;
 }
@@ -26,10 +27,13 @@ export function TopBar({
   fleetConfig,
   onAutonomyChange,
   theme,
-  onToggleTheme,
+  onCycleTheme,
   onTriggerEstop,
   onClearEstop,
 }: TopBarProps) {
+  const themeLabel =
+    theme === "light" ? "Daylight" : theme === "dusk" ? "Calm Dusk" : "Night";
+
   return (
     <>
       <header className="topbar">
@@ -58,28 +62,28 @@ export function TopBar({
               className={`nav-pill ${view === "ops" ? "active" : ""}`}
               onClick={() => onViewChange("ops")}
             >
-              <Activity size={16} /> Mission
+              <Activity size={15} /> Mission
             </button>
             <button
               type="button"
               className={`nav-pill ${view === "sites" ? "active" : ""}`}
               onClick={() => onViewChange("sites")}
             >
-              <MapPin size={16} /> Sites
+              <MapPin size={15} /> Sites
             </button>
             <button
               type="button"
               className={`nav-pill ${view === "hardware" ? "active" : ""}`}
               onClick={() => onViewChange("hardware")}
             >
-              <Sliders size={16} /> Hardware
+              <Sliders size={15} /> Hardware
             </button>
             <button
               type="button"
               className={`nav-pill ${view === "audit" ? "active" : ""}`}
               onClick={() => onViewChange("audit")}
             >
-              <ShieldCheck size={16} /> Audit
+              <ShieldCheck size={15} /> Audit
             </button>
           </nav>
         </div>
@@ -87,6 +91,7 @@ export function TopBar({
         <div className="topbar-right">
           <select
             className="select-pill"
+            style={{ maxWidth: 168 }}
             aria-label="Autonomy Mode"
             value={fleetConfig.autonomy_mode}
             onChange={(e) =>
@@ -100,12 +105,20 @@ export function TopBar({
 
           <button
             type="button"
-            className="btn btn-icon"
-            onClick={onToggleTheme}
-            aria-label={theme === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"}
-            title={theme === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"}
+            className="btn btn-sm"
+            style={{ minHeight: 36 }}
+            onClick={onCycleTheme}
+            aria-label={`Theme: ${themeLabel} (click to cycle)`}
+            title="Cycle Daylight / Calm Dusk (6h shift) / Night theme"
           >
-            {theme === "light" ? <Moon size={17} /> : <Sun size={17} />}
+            {theme === "light" ? (
+              <Sun size={15} />
+            ) : theme === "dusk" ? (
+              <Sunset size={15} />
+            ) : (
+              <Moon size={15} />
+            )}
+            {themeLabel}
           </button>
 
           <button
@@ -114,7 +127,7 @@ export function TopBar({
             onClick={onTriggerEstop}
             disabled={fleetConfig.estop_active}
           >
-            <OctagonAlert size={16} /> E-STOP
+            <OctagonAlert size={15} /> E-STOP
           </button>
         </div>
       </header>
@@ -123,7 +136,7 @@ export function TopBar({
         <div className="estop-banner">
           <div>
             <strong>Emergency Stop Active:</strong>{" "}
-            {fleetConfig.estop_reason || "Operator safety lock engaged"} — all launches are paused.
+            {fleetConfig.estop_reason || "Operator safety lock engaged"} — all launches are locked.
           </div>
           <button type="button" className="btn btn-sm" onClick={onClearEstop}>
             Clear E-STOP

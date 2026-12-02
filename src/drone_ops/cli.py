@@ -11,7 +11,12 @@ import uvicorn
 from drone_ops.agents.incident_agent import ask_log_debugger
 from drone_ops.agents.orchestrator import MissionOrchestrator
 from drone_ops.config import Settings
-from drone_ops.flight.exporters import export_geojson, export_mavlink_waypoints, export_qgc_plan
+from drone_ops.flight.exporters import (
+    export_geojson,
+    export_mavlink_waypoints,
+    export_qgc_plan,
+    export_ros2_nav_path,
+)
 from drone_ops.models import AlarmWebhook
 from drone_ops.simulator.assets import ensure_sample_frames
 from drone_ops.storage import OpsStore
@@ -135,6 +140,8 @@ def _cmd_export_plan(args: argparse.Namespace) -> int:
         print(json.dumps(export_qgc_plan(mission, site), indent=2))
     elif args.format == "waypoints":
         print(export_mavlink_waypoints(mission), end="")
+    elif args.format == "ros2":
+        print(json.dumps(export_ros2_nav_path(mission, site), indent=2))
     else:
         print(json.dumps(export_geojson(site, mission), indent=2))
     return 0
@@ -171,9 +178,9 @@ def main(argv: list[str] | None = None) -> int:
     p_audit = sub.add_parser("verify-audit", help="Verify chained SHA-256 mission audit ledger")
     p_audit.set_defaults(func=_cmd_verify_audit)
 
-    p_exp = sub.add_parser("export-plan", help="Export mission route to QGC/MAVLink/GeoJSON")
+    p_exp = sub.add_parser("export-plan", help="Export mission route to QGC/MAVLink/GeoJSON/ROS2")
     p_exp.add_argument("mission_id")
-    p_exp.add_argument("--format", choices=["qgc", "waypoints", "geojson"], default="qgc")
+    p_exp.add_argument("--format", choices=["qgc", "waypoints", "geojson", "ros2"], default="qgc")
     p_exp.set_defaults(func=_cmd_export_plan)
 
     p_mcp = sub.add_parser("mcp", help="Run read-only MCP 2.x stdio server")

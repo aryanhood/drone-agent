@@ -1,9 +1,11 @@
-"""Standards-compliant mission plan exporters: QGroundControl .plan, MAVLink WPL 110, GeoJSON."""
+"""Standards-compliant mission plan exporters: QGC .plan, MAVLink WPL 110, GeoJSON & ROS 2 nav_msgs/Path."""
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
+from drone_ops.flight.airspace import latlon_to_enu
 from drone_ops.models import MissionRecord, SiteProfile
 
 
@@ -236,3 +238,43 @@ def export_geojson(site: SiteProfile, mission: MissionRecord | None = None) -> d
             )
 
     return {"type": "FeatureCollection", "features": features}
+
+
+def export_ros2_nav_path(mission: MissionRecord, site: SiteProfile) -> dict[str, Any]:
+    """Export mission outbound + RTH waypoints as a ROS 2 `nav_msgs/msg/Path` JSON document in ENU `map` frame."""
+    wps = list(mission.flight_plan.waypoints) if mission.flight_plan else []
+    rth_wps = list(mission.flight_plan.rth_waypoints) if mission.flight_plan else []
+    poses: list[dict[str, Any]] = []
+
+    for wp in [*wps, *rth_wps]:
+        east_m, north_m = latlon_to_enu(wp.lat, wp.lon, site.dock_home.lat, site.dock_home.lon)
+        # Convert compass heading (0=North, CW) to ENU yaw (0=East, CCW)
+        yaw_rad = math.radians(90.0 - wp.heading_deg)
+        qz = round(math.sin(yaw_rad * 0.5), 6)
+        qw = round(math.cos(yaw_rad * 0.5), 6)
+        poses.append(
+            {
+                "header": {"frame_id": "map"},
+                "action": wp.action,
+                "pose": {
+                    "position": {
+                        "x": round(east_m, 3),
+                        "y": round(north_m, 3),
+                        "z": round(wp.alt_m, 3),
+                    },
+                    "orientation": {"x": 0.0, "y": 0.0, "z": qz, "w": qw},
+                },
+            }
+        )
+
+    return {
+        "ros2_msg_type": "nav_msgs/msg/Path",
+        "mission_id": mission.mission_id,
+        "site_id": site.site_id,
+        "header": {
+            "frame_id": "map",
+            "stamp": mission.created_at,
+        },
+        "origin_wgs84": {"lat": site.dock_home.lat, "lon": site.dock_home.lon},
+        "poses": poses,
+    }

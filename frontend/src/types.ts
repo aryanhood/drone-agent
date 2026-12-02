@@ -101,6 +101,9 @@ export interface EnergyBudget {
   projected_landing_battery_pct: number;
   reserve_required_pct: number;
   safe: boolean;
+  wind_triangle_feasible?: boolean;
+  min_groundspeed_mps?: number;
+  max_crab_angle_deg?: number;
 }
 
 export interface TelemetrySnapshot {
@@ -264,9 +267,10 @@ export interface MissionRecord {
 
 export interface FleetConfig {
   active_site_id: string;
-  drone_adapter: "digital_twin" | "mavlink" | "http_companion";
+  drone_adapter: "digital_twin" | "mavlink" | "ros2_bridge" | "http_companion";
   autonomy_mode: "AUTONOMOUS" | "SUPERVISED" | "MANUAL_STANDBY";
   mavlink_uri: string;
+  ros2_bridge_url: string;
   companion_url: string;
   camera_snapshot_url: string;
   estop_active: boolean;
@@ -287,6 +291,43 @@ export interface AuditVerification {
   head_hash: string;
   broken_at_mission_id: string | null;
   details: string;
+  checked_ledger_entries?: number;
+  ledger_head_hash?: string;
+}
+
+export interface LedgerEntry {
+  seq: number;
+  entry_id: string;
+  entry_type: string;
+  mission_id: string | null;
+  site_id: string | null;
+  actor: string;
+  prev_hash: string;
+  entry_hash: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface SystemFsmStatus {
+  fsm: {
+    state: string;
+    estop_active: boolean;
+    active_mission_id: string | null;
+    transition_count: number;
+    recent_transitions: Array<{
+      seq: number;
+      from_state: string;
+      to_state: string;
+      mission_id: string | null;
+      reason: string;
+      timestamp: string;
+    }>;
+  };
+  event_bus: {
+    total_published: number;
+    topics: Record<string, number>;
+    subscribers: Record<string, number>;
+  };
 }
 
 export interface DebugAnswer {

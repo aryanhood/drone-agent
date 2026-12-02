@@ -3,10 +3,12 @@ import type {
   DebugAnswer,
   FleetConfig,
   FleetStatus,
+  LedgerEntry,
   MemoryEntry,
   MissionRecord,
   NoFlyZone,
   SiteProfile,
+  SystemFsmStatus,
 } from "./types";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -109,6 +111,8 @@ export const api = {
 
   listVmsEvents: () => req<Array<Record<string, any>>>("/api/v1/mock-vms/events"),
   verifyAudit: () => req<AuditVerification>("/api/v1/audit/verify"),
+  listAuditLedger: (limit = 80) => req<LedgerEntry[]>(`/api/v1/audit/ledger?limit=${limit}`),
+  getSystemFsm: () => req<SystemFsmStatus>("/api/v1/system/fsm"),
   askDebugger: (question: string, mission_id?: string) =>
     req<DebugAnswer>("/api/v1/debug/ask", {
       method: "POST",

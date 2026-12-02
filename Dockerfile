@@ -1,5 +1,5 @@
 FROM node:22-alpine AS ui-builder
-WORKDIR /ui
+WORKDIR /build/frontend
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ ./
@@ -11,7 +11,7 @@ WORKDIR /app
 
 COPY pyproject.toml README.md ./
 COPY src ./src
-COPY --from=ui-builder /src/drone_ops/ui/dist ./src/drone_ops/ui/dist
+COPY --from=ui-builder /build/src/drone_ops/ui/dist ./src/drone_ops/ui/dist
 COPY postman ./postman
 
 RUN pip install --no-cache-dir . && drone-ops generate-frames

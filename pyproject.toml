@@ -17,6 +17,7 @@ dependencies = [
     "pillow>=10.0",
     "numpy>=1.26",
     "python-dotenv>=1.0",
+    "websockets>=13.0",
 ]
 
 [project.optional-dependencies]
@@ -25,10 +26,10 @@ dev = [
     "ruff>=0.6",
 ]
 gemini = [
-    "google-genai>=1.0",
+    "google-genai>=3.2.0",
 ]
 mcp = [
-    "mcp>=1.0",
+    "mcp>=2.0.0",
 ]
 
 [project.scripts]

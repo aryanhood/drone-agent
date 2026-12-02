@@ -6,31 +6,37 @@ import { HardwareView } from "./components/HardwareView";
 import { MissionInspector } from "./components/MissionInspector";
 import { OperationsDrawer } from "./components/OperationsDrawer";
 import { SiteConfigView } from "./components/SiteConfigView";
-import { TacticalMap } from "./components/TacticalMap";
-import { TopBar, type AppView } from "./components/TopBar";
+import { SpatialAirspaceView } from "./components/SpatialAirspaceView";
+import { TopBar, type AppView, type ThemeMode } from "./components/TopBar";
 import type {
   AuditVerification,
   FleetConfig,
   FleetStatus,
   FlightPlan,
+  LedgerEntry,
   MemoryEntry,
   MissionRecord,
   NoFlyZone,
   SiteProfile,
+  SystemFsmStatus,
   TelemetrySnapshot,
 } from "./types";
 
+const THEME_CYCLE: ThemeMode[] = ["light", "dusk", "dark"];
+
 export default function App() {
   const [view, setView] = useState<AppView>("ops");
-  const [theme, setTheme] = useState<"light" | "dark">(() => {
+  const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem("droneops_theme");
-    return saved === "dark" ? "dark" : "light";
+    return saved === "dark" || saved === "dusk" ? saved : "light";
   });
   const [fleetStatus, setFleetStatus] = useState<FleetStatus | null>(null);
   const [sites, setSites] = useState<SiteProfile[]>([]);
   const [missions, setMissions] = useState<MissionRecord[]>([]);
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [vmsEvents, setVmsEvents] = useState<Array<Record<string, any>>>([]);
+  const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
+  const [systemFsm, setSystemFsm] = useState<SystemFsmStatus | null>(null);
   const [activeMission, setActiveMission] = useState<MissionRecord | null>(null);
   const [liveTelemetry, setLiveTelemetry] = useState<TelemetrySnapshot | null>(null);
   const [previewPlan, setPreviewPlan] = useState<{
@@ -54,15 +60,17 @@ export default function App() {
     setToast(msg);
     setTimeout(() => {
       setToast((cur) => (cur === msg ? null : cur));
-    }, 2800);
+    }, 2600);
   };
 
   const refreshAll = useCallback(async (selectLatest = false) => {
-    const [status, allSites, missionList, vms] = await Promise.all([
+    const [status, allSites, missionList, vms, ledger, fsm] = await Promise.all([
       api.getFleetStatus(),
       api.listSites(),
       api.listMissions(60),
       api.listVmsEvents(),
+      api.listAuditLedger(80),
+      api.getSystemFsm(),
     ]);
     const memList = await api.listMemory(status.active_site.site_id);
     setFleetStatus(status);
@@ -70,6 +78,8 @@ export default function App() {
     setMissions(missionList);
     setMemories(memList);
     setVmsEvents(vms);
+    setLedgerEntries(ledger);
+    setSystemFsm(fsm);
 
     setActiveMission((prev) => {
       const siteList = missionList.filter((m) => m.site_id === status.active_site.site_id);
@@ -143,7 +153,7 @@ export default function App() {
   if (!fleetStatus) {
     return (
       <div className="page">
-        <div className="panel" style={{ padding: 28, fontSize: 16 }}>
+        <div className="panel" style={{ padding: 28, fontSize: 15 }}>
           {errorMsg ? `Unable to reach DroneOps backend: ${errorMsg}` : "Starting DroneOps X2 console..."}
         </div>
       </div>
@@ -182,7 +192,9 @@ export default function App() {
           }
         }}
         theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+        onCycleTheme={() =>
+          setTheme((cur) => THEME_CYCLE[(THEME_CYCLE.indexOf(cur) + 1) % THEME_CYCLE.length])
+        }
         onTriggerEstop={async () => {
           await api.triggerEstop("Operator Emergency Stop");
           await refreshAll(false);
@@ -222,7 +234,7 @@ export default function App() {
               {fleetStatus.config.drone_adapter === "digital_twin"
                 ? "Digital Twin"
                 : fleetStatus.config.drone_adapter.toUpperCase()}{" "}
-              · {wsConnected ? "Connected" : "Syncing"}
+              · FSM {systemFsm?.fsm.state ?? "DOCKED"}
             </span>
             <span className="summary-stat">
               Missions <strong>{stats.total_missions ?? 0}</strong>
@@ -248,6 +260,9 @@ export default function App() {
             <a className="btn btn-sm" href="/docs" target="_blank" rel="noreferrer">
               API Docs
             </a>
+            <a className="btn btn-sm" href="/metrics" target="_blank" rel="noreferrer">
+              Metrics
+            </a>
             <button
               type="button"
               className="btn btn-sm"
@@ -268,7 +283,7 @@ export default function App() {
         {view === "ops" && (
           <section className="ops-grid">
             <div className="ops-left">
-              <TacticalMap
+              <SpatialAirspaceView
                 site={activeSite}
                 activeMission={activeMission}
                 liveTelemetry={liveTelemetry}
@@ -366,6 +381,13 @@ export default function App() {
                 setPreviewPlan(null);
                 setActiveMission(m);
               }}
+              onSelectMissionById={(mid) => {
+                const found = missions.find((x) => x.mission_id === mid);
+                if (found) {
+                  setPreviewPlan(null);
+                  setActiveMission(found);
+                }
+              }}
               onSendCustomAlarm={async (payload) => {
                 setBusy(true);
                 setPreviewPlan(null);
@@ -427,6 +449,7 @@ export default function App() {
           <HardwareView
             fleetStatus={fleetStatus}
             vmsEvents={vmsEvents}
+            systemFsm={systemFsm}
             onSaveConfig={async (cfg: FleetConfig) => {
               await api.updateFleetConfig(cfg);
               await refreshAll(false);
@@ -439,6 +462,7 @@ export default function App() {
           <AuditView
             verification={auditVerification}
             missions={missions}
+            ledgerEntries={ledgerEntries}
             stats={stats}
             onVerifyNow={async () => {
               const v = await api.verifyAudit();

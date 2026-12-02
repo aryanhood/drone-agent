@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { MessageSquareCode, Play, Upload } from "lucide-react";
 import type { DebugAnswer, MissionRecord, SiteProfile } from "../types";
 import { badgeClass, humanVerdictLabel } from "./MissionInspector";
@@ -10,9 +10,18 @@ interface OperationsDrawerProps {
   busy: boolean;
   onRunScenario: (scenarioId: string) => void;
   onSelectMission: (m: MissionRecord) => void;
+  onSelectMissionById: (missionId: string) => void;
   onSendCustomAlarm: (payload: Record<string, unknown>) => void;
   onUploadFrame: (formData: FormData) => Promise<void>;
   onAskDebugger: (question: string) => Promise<DebugAnswer>;
+}
+
+function scenarioBadgeClass(expected: string): string {
+  const l = expected.toLowerCase();
+  if (l.includes("abort") || l.includes("block")) return "badge badge-abort";
+  if (l.includes("memory") || l.includes("suppress")) return "badge badge-suppressed";
+  if (l.includes("recovery") || l.includes("thermal")) return "badge badge-indigo";
+  return "badge badge-incident";
 }
 
 export function OperationsDrawer({
@@ -22,13 +31,14 @@ export function OperationsDrawer({
   busy,
   onRunScenario,
   onSelectMission,
+  onSelectMissionById,
   onSendCustomAlarm,
   onUploadFrame,
   onAskDebugger,
 }: OperationsDrawerProps) {
   const [tab, setTab] = useState<"fly" | "history" | "ask">("fly");
 
-  // Custom alarm / fault test
+  // Custom alarm / fault test synced when site switches
   const [zoneId, setZoneId] = useState("south_jetty");
   const [customLat, setCustomLat] = useState(String(site.dock_home.lat));
   const [customLon, setCustomLon] = useState(String(site.dock_home.lon));
@@ -37,6 +47,13 @@ export function OperationsDrawer({
   const [bat, setBat] = useState("");
   const [alt, setAlt] = useState("");
   const [severity, setSeverity] = useState("high");
+
+  useEffect(() => {
+    const firstZone = Object.keys(site.zone_frames)[0] || "perimeter_zone";
+    setZoneId(firstZone);
+    setCustomLat(String(site.dock_home.lat));
+    setCustomLon(String(site.dock_home.lon));
+  }, [site.site_id, site.dock_home.lat, site.dock_home.lon]);
 
   // Photo upload
   const [uploadFile, setUploadFile] = useState<File | null>(null);
@@ -63,10 +80,6 @@ export function OperationsDrawer({
     }
   };
 
-  const maxLat = activeMission?.traces?.length
-    ? Math.max(1, ...activeMission.traces.map((t) => t.latency_ms))
-    : 1;
-
   return (
     <div className="panel">
       <div className="tabs">
@@ -75,35 +88,35 @@ export function OperationsDrawer({
           className={`tab-btn ${tab === "fly" ? "active" : ""}`}
           onClick={() => setTab("fly")}
         >
-          Fly
+          Dispatch
         </button>
         <button
           type="button"
           className={`tab-btn ${tab === "history" ? "active" : ""}`}
           onClick={() => setTab("history")}
         >
-          History ({missions.length})
+          Missions ({missions.length})
         </button>
         <button
           type="button"
           className={`tab-btn ${tab === "ask" ? "active" : ""}`}
           onClick={() => setTab("ask")}
         >
-          Ask AI
+          Log Debugger
         </button>
       </div>
 
       <div className="panel-body">
         {tab === "fly" && (
           <div className="stack">
-            <div style={{ fontSize: 13, fontWeight: 700, color: "var(--subtext)", letterSpacing: "0.02em" }}>
-              QUICK MISSIONS · {site.name.toUpperCase()}
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: "var(--subtext)", letterSpacing: "0.03em" }}>
+              SCENARIO DISPATCH · {site.name.toUpperCase()}
             </div>
 
             {site.scenarios.map((sc) => (
               <div key={sc.scenario_id} className="card">
-                <div style={{ fontWeight: 700, fontSize: 15 }}>{sc.title}</div>
-                <div style={{ fontSize: 13.5, color: "var(--subtext)", margin: "5px 0 11px" }}>
+                <div style={{ fontWeight: 700, fontSize: 14.5 }}>{sc.title}</div>
+                <div style={{ fontSize: 13, color: "var(--subtext)", margin: "5px 0 11px" }}>
                   {sc.challenge}
                 </div>
                 <div
@@ -114,7 +127,7 @@ export function OperationsDrawer({
                     gap: 10,
                   }}
                 >
-                  <span className="badge badge-incident">{sc.expected}</span>
+                  <span className={scenarioBadgeClass(sc.expected)}>{sc.expected}</span>
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
@@ -132,12 +145,12 @@ export function OperationsDrawer({
                 style={{
                   cursor: "pointer",
                   fontWeight: 700,
-                  fontSize: 14,
+                  fontSize: 13.5,
                   color: "var(--accent-text)",
                 }}
               >
-                <Upload size={15} style={{ verticalAlign: "middle", marginRight: 7 }} />
-                Inspect a Real Drone Photo
+                <Upload size={14} style={{ verticalAlign: "middle", marginRight: 7 }} />
+                Inspect a Real Drone Photo (EXIF GPS)
               </summary>
               <form
                 style={{ marginTop: 12 }}
@@ -160,10 +173,10 @@ export function OperationsDrawer({
               >
                 <label className="upload-dropzone" style={{ marginBottom: 12 }}>
                   <Upload size={20} color="var(--accent)" />
-                  <span style={{ fontWeight: 600, fontSize: 14 }}>
+                  <span style={{ fontWeight: 600, fontSize: 13.5 }}>
                     {uploadFile ? uploadFile.name : "Choose a JPEG or PNG aerial photo"}
                   </span>
-                  <span style={{ fontSize: 12.5, color: "var(--subtext)" }}>
+                  <span style={{ fontSize: 12, color: "var(--subtext)" }}>
                     EXIF GPS coordinates are extracted automatically
                   </span>
                   <input
@@ -174,7 +187,7 @@ export function OperationsDrawer({
                   />
                 </label>
                 <div className="field">
-                  <label>What should the AI look for?</label>
+                  <label>Inspection Instruction</label>
                   <input value={uploadRule} onChange={(e) => setUploadRule(e.target.value)} />
                 </div>
                 <div className="row-2">
@@ -213,11 +226,11 @@ export function OperationsDrawer({
                 style={{
                   cursor: "pointer",
                   fontWeight: 700,
-                  fontSize: 14,
+                  fontSize: 13.5,
                   color: "var(--coral-text)",
                 }}
               >
-                + Advanced / Fault Test
+                + Custom Alarm &amp; Fault Injection
               </summary>
               <form
                 style={{ marginTop: 12 }}
@@ -309,88 +322,42 @@ export function OperationsDrawer({
 
         {tab === "history" && (
           <div className="stack">
-            <div style={{ maxHeight: 230, overflowY: "auto" }} className="stack">
-              {missions.length === 0 ? (
-                <div className="empty-state">No flights recorded for this site yet.</div>
-              ) : (
-                missions.slice(0, 15).map((m) => (
-                  <div
-                    key={m.mission_id}
-                    className="card"
-                    style={{
-                      cursor: "pointer",
-                      borderColor:
-                        activeMission?.mission_id === m.mission_id ? "var(--accent)" : undefined,
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: 10,
-                    }}
-                    onClick={() => onSelectMission(m)}
-                  >
-                    <div>
-                      <div style={{ fontWeight: 700, fontSize: 14 }}>
-                        {m.alarm.zone_id}
-                      </div>
-                      <div className="mono" style={{ fontSize: 12, color: "var(--subtext)" }}>
-                        {m.mission_id} · {m.total_latency_ms} ms
-                      </div>
+            {missions.length === 0 ? (
+              <div className="empty-state">No flights recorded for this site yet.</div>
+            ) : (
+              missions.slice(0, 20).map((m) => (
+                <div
+                  key={m.mission_id}
+                  className="card"
+                  style={{
+                    cursor: "pointer",
+                    borderColor:
+                      activeMission?.mission_id === m.mission_id ? "var(--accent)" : undefined,
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 10,
+                  }}
+                  onClick={() => onSelectMission(m)}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 13.5 }}>{m.alarm.zone_id}</div>
+                    <div className="mono" style={{ fontSize: 12, color: "var(--subtext)" }}>
+                      {m.mission_id} · {m.total_latency_ms} ms
                     </div>
-                    <span className={badgeClass(m.final_verdict)}>
-                      {humanVerdictLabel(m.final_verdict)}
-                    </span>
                   </div>
-                ))
-              )}
-            </div>
-
-            <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
-              <div style={{ fontSize: 13, fontWeight: 700, color: "var(--subtext)", marginBottom: 10 }}>
-                STEP-BY-STEP FLIGHT TRACE {activeMission ? `· ${activeMission.mission_id}` : ""}
-              </div>
-              {!activeMission ? (
-                <div className="empty-state">Select any flight above to inspect each step.</div>
-              ) : (
-                activeMission.traces.map((t) => {
-                  const pct = Math.max(5, Math.round((t.latency_ms / maxLat) * 100));
-                  return (
-                    <div key={`${t.step_index}-${t.action}`} className="card" style={{ marginBottom: 8 }}>
-                      <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          gap: 8,
-                          fontSize: 13,
-                        }}
-                      >
-                        <span>
-                          <strong style={{ color: "var(--accent-text)" }}>{t.agent}</strong> · {t.action}
-                        </span>
-                        <span className="mono" style={{ color: "var(--subtext)", fontSize: 12 }}>
-                          {t.latency_ms} ms · {t.status}
-                        </span>
-                      </div>
-                      <div className="trace-bar-bg">
-                        <div className="trace-bar" style={{ width: `${pct}%` }} />
-                      </div>
-                      <details>
-                        <summary style={{ cursor: "pointer", fontSize: 12.5, color: "var(--subtext)" }}>
-                          View technical inputs &amp; outputs
-                        </summary>
-                        <pre>{JSON.stringify({ inputs: t.inputs, outputs: t.outputs }, null, 2)}</pre>
-                      </details>
-                    </div>
-                  );
-                })
-              )}
-            </div>
+                  <span className={badgeClass(m.final_verdict)}>
+                    {humanVerdictLabel(m.final_verdict)}
+                  </span>
+                </div>
+              ))
+            )}
           </div>
         )}
 
         {tab === "ask" && (
           <div>
-            <p style={{ fontSize: 14, color: "var(--subtext)", marginBottom: 12 }}>
+            <p style={{ fontSize: 13.5, color: "var(--subtext)", marginBottom: 12 }}>
               Ask plain-English questions about flight paths, safety stops, glare recovery, and silenced false alarms.
             </p>
             <div className="chip-row">
@@ -415,22 +382,22 @@ export function OperationsDrawer({
                 placeholder="Ask a question about recent flights..."
                 style={{
                   flex: 1,
-                  minHeight: 40,
+                  minHeight: 38,
                   background: "var(--surface)",
                   border: "1px solid var(--border-strong)",
-                  borderRadius: 10,
+                  borderRadius: 9,
                   color: "var(--text)",
-                  padding: "8px 12px",
-                  fontSize: 14,
+                  padding: "7px 11px",
+                  fontSize: 13.5,
                 }}
               />
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-primary btn-sm"
                 disabled={dbgLoading || !dbgQ.trim()}
                 onClick={() => ask(dbgQ.trim())}
               >
-                <MessageSquareCode size={15} /> Ask
+                <MessageSquareCode size={14} /> Ask
               </button>
             </div>
             <div
@@ -440,7 +407,7 @@ export function OperationsDrawer({
                 border: "1px solid var(--border)",
                 borderRadius: 12,
                 padding: 14,
-                fontSize: 14,
+                fontSize: 13.5,
                 whiteSpace: "pre-wrap",
                 minHeight: 130,
               }}
@@ -449,10 +416,24 @@ export function OperationsDrawer({
                 "Checking flight logs and telemetry..."
               ) : dbgAns ? (
                 <>
-                  <div className="mono" style={{ fontSize: 12, color: "var(--subtext)", marginBottom: 8 }}>
+                  <div className="mono" style={{ fontSize: 11.5, color: "var(--subtext)", marginBottom: 8 }}>
                     {dbgAns.provider} · {dbgAns.latency_ms} ms
                   </div>
                   <div>{dbgAns.answer}</div>
+                  {dbgAns.cited_missions.length > 0 && (
+                    <div className="chip-row" style={{ marginTop: 10, marginBottom: 0 }}>
+                      {dbgAns.cited_missions.map((mid) => (
+                        <button
+                          key={mid}
+                          type="button"
+                          className="chip mono"
+                          onClick={() => onSelectMissionById(mid)}
+                        >
+                          Jump: {mid}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </>
               ) : (
                 <span style={{ color: "var(--subtext)" }}>

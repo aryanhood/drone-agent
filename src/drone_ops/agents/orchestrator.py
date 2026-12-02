@@ -11,15 +11,19 @@ from drone_ops.adapters.camera import CameraManager, extract_exif_gps
 from drone_ops.adapters.digital_twin import DigitalTwinAdapter
 from drone_ops.adapters.http_companion import HttpCompanionAdapter
 from drone_ops.adapters.mavlink_adapter import MavlinkAdapter
+from drone_ops.adapters.ros2_adapter import Ros2BridgeAdapter
 from drone_ops.agents.dispatch_agent import build_dispatch_agent
 from drone_ops.agents.graph import MissionState, StateGraph
 from drone_ops.agents.incident_agent import (
+    append_ledger_block,
     build_incident_agent,
     compute_audit_sha256,
     verify_mission_chain,
 )
 from drone_ops.agents.perception_agent import build_perception_agent
 from drone_ops.config import Settings
+from drone_ops.core.event_bus import EventBus
+from drone_ops.core.fsm import AircraftFSM
 from drone_ops.flight.airspace import point_in_polygon
 from drone_ops.flight.physics import compute_energy_budget
 from drone_ops.flight.planner import plan_collision_free_route
@@ -52,9 +56,14 @@ class MissionOrchestrator:
         self.memory = SpatialRAGMemory(store=store, settings=settings)
         self.flinks = FlinkDispatcher(store=store, settings=settings)
         self.camera = CameraManager(settings=settings)
+        self.event_bus = EventBus()
 
         self._seed_sites()
         self._fleet_config = self._load_or_init_fleet_config()
+        self.fsm = AircraftFSM(
+            initial_state="DOCKED",
+            estop_active=self._fleet_config.estop_active,
+        )
         self._adapter: DroneAdapter = self._build_adapter(self._fleet_config)
 
         graph = StateGraph()
@@ -87,9 +96,10 @@ class MissionOrchestrator:
             return saved
         cfg = FleetConfig(
             active_site_id="rotterdam_refinery",
-            drone_adapter=self.settings.drone_adapter if self.settings.drone_adapter in ("digital_twin", "mavlink", "http_companion") else "digital_twin",  # type: ignore[arg-type]
+            drone_adapter=self.settings.drone_adapter if self.settings.drone_adapter in ("digital_twin", "mavlink", "ros2_bridge", "http_companion") else "digital_twin",  # type: ignore[arg-type]
             autonomy_mode=self.settings.autonomy_mode if self.settings.autonomy_mode in ("AUTONOMOUS", "SUPERVISED", "MANUAL_STANDBY") else "AUTONOMOUS",  # type: ignore[arg-type]
             mavlink_uri=self.settings.mavlink_uri,
+            ros2_bridge_url=self.settings.ros2_bridge_url,
             companion_url=self.settings.companion_url,
             camera_snapshot_url=self.settings.camera_snapshot_url,
             estop_active=False,
@@ -100,6 +110,8 @@ class MissionOrchestrator:
     def _build_adapter(self, cfg: FleetConfig) -> DroneAdapter:
         if cfg.drone_adapter == "mavlink":
             return MavlinkAdapter(uri=cfg.mavlink_uri, start_listener=True)
+        if cfg.drone_adapter == "ros2_bridge":
+            return Ros2BridgeAdapter(bridge_url=cfg.ros2_bridge_url, start_client=True)
         if cfg.drone_adapter == "http_companion":
             return HttpCompanionAdapter(
                 base_url=cfg.companion_url,
@@ -129,10 +141,11 @@ class MissionOrchestrator:
         adapter_changed = (
             old.drone_adapter != new_cfg.drone_adapter
             or old.mavlink_uri != new_cfg.mavlink_uri
+            or old.ros2_bridge_url != new_cfg.ros2_bridge_url
             or old.companion_url != new_cfg.companion_url
         )
         if adapter_changed:
-            if isinstance(self._adapter, MavlinkAdapter):
+            if isinstance(self._adapter, (MavlinkAdapter, Ros2BridgeAdapter)):
                 self._adapter.close()
             self._adapter = self._build_adapter(new_cfg)
         self._fleet_config = new_cfg
@@ -140,6 +153,7 @@ class MissionOrchestrator:
         self.store.log_audit_event(
             AuditEvent(event_type="fleet_config_updated", details=new_cfg.model_dump())
         )
+        self.event_bus.publish("fleet.updated", {"config": new_cfg.model_dump()})
         return new_cfg
 
     def activate_site(self, site_id: str) -> SiteProfile:
@@ -148,6 +162,7 @@ class MissionOrchestrator:
             raise KeyError(f"Unknown site '{site_id}'")
         self._fleet_config = self._fleet_config.model_copy(update={"active_site_id": site_id})
         self.store.save_fleet_config(self._fleet_config)
+        self.event_bus.publish("site.changed", {"site": site.model_dump()})
         return site
 
     def get_fleet_status(self) -> FleetStatus:
@@ -161,6 +176,7 @@ class MissionOrchestrator:
 
     def trigger_estop(self, reason: str = "Operator Emergency Stop") -> dict[str, Any]:
         adapter_resp = self._adapter.emergency_stop()
+        self.fsm.engage_estop(reason=reason)
         self._fleet_config = self._fleet_config.model_copy(
             update={"estop_active": True, "estop_reason": reason}
         )
@@ -168,15 +184,30 @@ class MissionOrchestrator:
         self.store.log_audit_event(
             AuditEvent(event_type="estop_triggered", details={"reason": reason, **adapter_resp})
         )
+        append_ledger_block(
+            store=self.store,
+            entry_type="ESTOP_TRIGGERED",
+            actor="operator",
+            payload={"reason": reason, **adapter_resp},
+        )
+        self.event_bus.publish("safety.estop", {"estop_active": True, "reason": reason})
         return {"estop_active": True, "reason": reason, "adapter": adapter_resp}
 
     def clear_estop(self) -> dict[str, Any]:
         self._adapter.clear_emergency_stop()
+        self.fsm.clear_estop()
         self._fleet_config = self._fleet_config.model_copy(
             update={"estop_active": False, "estop_reason": None}
         )
         self.store.save_fleet_config(self._fleet_config)
         self.store.log_audit_event(AuditEvent(event_type="estop_cleared", details={}))
+        append_ledger_block(
+            store=self.store,
+            entry_type="ESTOP_CLEARED",
+            actor="operator",
+            payload={"cleared": True},
+        )
+        self.event_bus.publish("safety.estop", {"estop_active": False})
         return {"estop_active": False}
 
     def plan_flight_dry_run(
@@ -196,6 +227,7 @@ class MissionOrchestrator:
             perimeter=site.perimeter,
             nfzs=site.no_fly_zones,
             cruise_speed_mps=site.airframe.cruise_speed_mps,
+            max_overflight_alt_m=site.safety.max_inspection_alt_m,
         )
         energy = compute_energy_budget(
             flight_plan=plan,
@@ -213,11 +245,34 @@ class MissionOrchestrator:
             "energy_budget": energy.model_dump(),
         }
 
+    def _dispatch_emit(
+        self,
+        on_event: Callable[[dict[str, Any]], None] | None,
+        mission_id: str,
+    ) -> Callable[[dict[str, Any]], None]:
+        def _emit(payload: dict[str, Any]) -> None:
+            evt_type = payload.get("event", "")
+            if evt_type == "telemetry_tick" and "telemetry" in payload:
+                self.event_bus.publish("telemetry.frame", payload)
+            elif evt_type == "recovery_step":
+                self.event_bus.publish("perception.recovery", payload)
+            else:
+                self.event_bus.publish("mission.state", {"mission_id": mission_id, **payload})
+            if on_event is not None:
+                on_event(payload)
+
+        return _emit
+
     def execute_alarm(
         self,
         alarm: AlarmWebhook,
         on_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> MissionRecord:
+        if alarm.idempotency_key:
+            existing_dup = self.store.get_mission_by_idempotency_key(alarm.idempotency_key)
+            if existing_dup is not None:
+                return existing_dup
+
         site = self.get_active_site(alarm.site_id)
         mode = self._fleet_config.autonomy_mode
         approval = "PENDING" if mode == "SUPERVISED" else "AUTO"
@@ -230,13 +285,30 @@ class MissionOrchestrator:
             autonomy_mode=mode,
             approval_status=approval,
             estop_active=self._fleet_config.estop_active,
-            prev_audit_sha256=self.store.get_latest_audit_hash(),
-            on_event=on_event,
+            prev_audit_sha256="PENDING" if approval == "PENDING" else self.store.get_latest_audit_hash(),
+            on_event=self._dispatch_emit(on_event, "pending"),
         )
-        state.emit("mission_started", {"site_id": site.site_id, "zone_id": alarm.zone_id})
-        final_state = self.graph.run(state)
-        assert final_state.record is not None
-        return final_state.record
+        state.on_event = self._dispatch_emit(on_event, state.mission_id)
+
+        self.fsm.acquire_mission_slot(state.mission_id)
+        try:
+            if not self.fsm.estop_active:
+                self.fsm.transition("PREFLIGHT", mission_id=state.mission_id, reason="Inbound alarm preflight")
+            state.emit("mission_started", {"site_id": site.site_id, "zone_id": alarm.zone_id})
+            final_state = self.graph.run(state)
+            assert final_state.record is not None
+            self.event_bus.publish(
+                "audit.entry",
+                {
+                    "mission_id": final_state.record.mission_id,
+                    "final_verdict": final_state.record.final_verdict,
+                    "audit_sha256": final_state.record.audit_sha256,
+                },
+            )
+            return final_state.record
+        finally:
+            self.fsm.reset_to_docked(reason="Alarm execution complete")
+            self.fsm.release_mission_slot(state.mission_id)
 
     def approve_mission(
         self,
@@ -261,8 +333,8 @@ class MissionOrchestrator:
             autonomy_mode="SUPERVISED",
             approval_status="APPROVED",
             estop_active=self._fleet_config.estop_active,
-            prev_audit_sha256=existing.prev_audit_sha256,
-            on_event=on_event,
+            prev_audit_sha256=self.store.get_latest_audit_hash(),
+            on_event=self._dispatch_emit(on_event, existing.mission_id),
         )
         state.recorder.add_step(
             agent="operator_hitl",
@@ -272,12 +344,27 @@ class MissionOrchestrator:
             inputs={"mission_id": mission_id},
             outputs={"approval_status": "APPROVED"},
         )
-        final_state = self.graph.run(state)
-        assert final_state.record is not None
-        self.store.log_audit_event(
-            AuditEvent(event_type="mission_approved", details={"mission_id": mission_id})
-        )
-        return final_state.record
+        self.fsm.acquire_mission_slot(mission_id)
+        try:
+            if not self.fsm.estop_active:
+                self.fsm.transition("PREFLIGHT", mission_id=mission_id, reason="Operator approved launch")
+            final_state = self.graph.run(state)
+            assert final_state.record is not None
+            self.store.log_audit_event(
+                AuditEvent(event_type="mission_approved", details={"mission_id": mission_id})
+            )
+            self.event_bus.publish(
+                "audit.entry",
+                {
+                    "mission_id": final_state.record.mission_id,
+                    "final_verdict": final_state.record.final_verdict,
+                    "audit_sha256": final_state.record.audit_sha256,
+                },
+            )
+            return final_state.record
+        finally:
+            self.fsm.reset_to_docked(reason="Approved mission complete")
+            self.fsm.release_mission_slot(mission_id)
 
     def reject_mission(self, mission_id: str, reason: str = "Rejected by operator") -> MissionRecord:
         existing = self.store.get_mission(mission_id)
@@ -298,14 +385,21 @@ class MissionOrchestrator:
             autonomy_mode="SUPERVISED",
             approval_status="REJECTED",
             estop_active=self._fleet_config.estop_active,
-            prev_audit_sha256=existing.prev_audit_sha256,
+            prev_audit_sha256=self.store.get_latest_audit_hash(),
         )
-        final_state = self.graph.run(state)
-        assert final_state.record is not None
-        self.store.log_audit_event(
-            AuditEvent(event_type="mission_rejected", details={"mission_id": mission_id, "reason": reason})
-        )
-        return final_state.record
+        self.fsm.acquire_mission_slot(mission_id)
+        try:
+            if not self.fsm.estop_active:
+                self.fsm.transition("PREFLIGHT", mission_id=mission_id, reason="Operator rejected launch")
+            final_state = self.graph.run(state)
+            assert final_state.record is not None
+            self.store.log_audit_event(
+                AuditEvent(event_type="mission_rejected", details={"mission_id": mission_id, "reason": reason})
+            )
+            return final_state.record
+        finally:
+            self.fsm.reset_to_docked(reason="Rejected mission closed")
+            self.fsm.release_mission_slot(mission_id)
 
     def inspect_uploaded_frame(
         self,

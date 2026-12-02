@@ -24,18 +24,26 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from drone_ops import __version__
-from drone_ops.agents.incident_agent import ask_log_debugger
+from drone_ops.agents.incident_agent import append_ledger_block, ask_log_debugger
 from drone_ops.agents.orchestrator import MissionOrchestrator
 from drone_ops.config import Settings
-from drone_ops.flight.exporters import export_geojson, export_mavlink_waypoints, export_qgc_plan
+from drone_ops.core.auth import MetricsRegistry, RbacGuard
+from drone_ops.flight.exporters import (
+    export_geojson,
+    export_mavlink_waypoints,
+    export_qgc_plan,
+    export_ros2_nav_path,
+)
 from drone_ops.models import (
     AlarmWebhook,
+    AuditEvent,
     AuditVerification,
     DebugAnswer,
     DebugQueryRequest,
     FeedbackRequest,
     FleetConfig,
     FleetStatus,
+    LedgerEntry,
     MemoryEntry,
     MissionRecord,
     NoFlyZone,
@@ -102,11 +110,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.store = store
         app.state.orchestrator = orchestrator
         app.state.ws_manager = _ConnectionManager()
+        app.state.rbac = RbacGuard(enabled=cfg.auth_enabled, raw_tokens=cfg.api_tokens)
         yield
         from drone_ops.adapters.mavlink_adapter import MavlinkAdapter
+        from drone_ops.adapters.ros2_adapter import Ros2BridgeAdapter
 
         adapter = orchestrator.get_adapter()
-        if isinstance(adapter, MavlinkAdapter):
+        if isinstance(adapter, (MavlinkAdapter, Ros2BridgeAdapter)):
             adapter.close()
 
     app = FastAPI(
@@ -135,6 +145,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request.app.state.ws_manager,
         )
 
+    def _require(request: Request, role: Literal["viewer", "operator", "admin"] = "viewer") -> str:
+        rbac: RbacGuard = request.app.state.rbac
+        actor, _ = rbac.authenticate(request, min_role=role)
+        return actor
+
     def _threadsafe_emitter(ws: _ConnectionManager, loop: asyncio.AbstractEventLoop):
         def _emit(payload: dict[str, Any]) -> None:
             if not ws.clients:
@@ -159,22 +174,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "status": "ok",
             "version": __version__,
             "deployment_model": "on-prem-x2",
+            "auth_enabled": s.auth_enabled,
             "vlm_provider": s.active_vlm_label,
             "flink_target": s.flink_webhook_url,
             "active_site_id": orch.get_active_site().site_id,
             "adapter": orch.get_adapter().get_status(),
+            "fsm": orch.fsm.snapshot(),
             "stats": store.get_stats(),
+        }
+
+    @app.get("/metrics", response_class=PlainTextResponse)
+    def prometheus_metrics(request: Request) -> PlainTextResponse:
+        _, store, orch, _ = _ctx(request)
+        text = MetricsRegistry.render_prometheus(
+            stats=store.get_stats(),
+            fsm_snapshot=orch.fsm.snapshot(),
+            ledger_count=len(store.list_ledger_chronological()),
+            event_bus_stats=orch.event_bus.topic_stats(),
+        )
+        return PlainTextResponse(content=text, media_type="text/plain; version=0.0.4; charset=utf-8")
+
+    @app.get("/api/v1/system/fsm")
+    def system_fsm(request: Request) -> dict[str, Any]:
+        _require(request, "viewer")
+        _, _, orch, _ = _ctx(request)
+        return {
+            "fsm": orch.fsm.snapshot(),
+            "event_bus": orch.event_bus.topic_stats(),
         }
 
     # ── Sites & Geofence Management ──────────────────────────────────────────
 
     @app.get("/api/v1/sites", response_model=list[SiteProfile])
     def list_sites(request: Request) -> list[SiteProfile]:
+        _require(request, "viewer")
         _, store, _, _ = _ctx(request)
         return store.list_sites()
 
     @app.post("/api/v1/sites", response_model=SiteProfile)
     async def create_or_update_site(site: SiteProfile, request: Request) -> SiteProfile:
+        _require(request, "admin")
         _, store, orch, ws = _ctx(request)
         store.save_site(site)
         await ws.broadcast({"event": "site_changed", "site": site.model_dump()})
@@ -182,6 +221,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/v1/sites/{site_id}/activate", response_model=SiteProfile)
     async def activate_site(site_id: str, request: Request) -> SiteProfile:
+        _require(request, "operator")
         _, _, orch, ws = _ctx(request)
         try:
             site = orch.activate_site(site_id)
@@ -192,6 +232,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.delete("/api/v1/sites/{site_id}")
     def delete_site(site_id: str, request: Request) -> dict[str, Any]:
+        _require(request, "admin")
         _, store, orch, _ = _ctx(request)
         if len(store.list_sites()) <= 1:
             raise HTTPException(status_code=400, detail="Cannot delete the last remaining site")
@@ -205,6 +246,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/v1/sites/{site_id}/nfz", response_model=SiteProfile)
     async def add_nfz(site_id: str, nfz: NoFlyZone, request: Request) -> SiteProfile:
+        _require(request, "admin")
         _, store, _, ws = _ctx(request)
         site = store.get_site(site_id)
         if not site:
@@ -217,6 +259,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.delete("/api/v1/sites/{site_id}/nfz/{nfz_id}", response_model=SiteProfile)
     async def remove_nfz(site_id: str, nfz_id: str, request: Request) -> SiteProfile:
+        _require(request, "admin")
         _, store, _, ws = _ctx(request)
         site = store.get_site(site_id)
         if not site:
@@ -230,6 +273,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/sites/{site_id}/export.geojson")
     def export_site_geojson(site_id: str, request: Request) -> dict[str, Any]:
+        _require(request, "viewer")
         _, store, _, _ = _ctx(request)
         site = store.get_site(site_id)
         if not site:
@@ -238,6 +282,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/scenarios")
     def scenarios(request: Request, site_id: str | None = None) -> dict[str, Any]:
+        _require(request, "viewer")
         _, _, orch, _ = _ctx(request)
         site = orch.get_active_site(site_id)
         return {
@@ -253,6 +298,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/v1/flight/plan")
     def plan_flight(body: FlightPlanRequest, request: Request) -> dict[str, Any]:
+        _require(request, "viewer")
         _, _, orch, _ = _ctx(request)
         return orch.plan_flight_dry_run(
             lat=body.lat,
@@ -265,7 +311,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/v1/flinks/alarm", response_model=MissionRecord)
     async def receive_alarm(alarm: AlarmWebhook, request: Request) -> MissionRecord:
+        _require(request, "operator")
         _, _, orch, ws = _ctx(request)
+        idem_hdr = request.headers.get("Idempotency-Key", "").strip()
+        if idem_hdr and not alarm.idempotency_key:
+            alarm = alarm.model_copy(update={"idempotency_key": idem_hdr})
         loop = asyncio.get_running_loop()
         emitter = _threadsafe_emitter(ws, loop)
         record = await anyio.to_thread.run_sync(lambda: orch.execute_alarm(alarm, on_event=emitter))
@@ -283,6 +333,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request,
         site_id: str | None = None,
     ) -> MissionRecord:
+        _require(request, "operator")
         _, _, orch, ws = _ctx(request)
         site = orch.get_active_site(site_id)
         matched = next((s for s in site.scenarios if s.scenario_id == scenario_id), None)
@@ -308,6 +359,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/v1/missions/{mission_id}/approve", response_model=MissionRecord)
     async def approve_mission(mission_id: str, request: Request) -> MissionRecord:
+        _require(request, "operator")
         _, _, orch, ws = _ctx(request)
         loop = asyncio.get_running_loop()
         emitter = _threadsafe_emitter(ws, loop)
@@ -328,6 +380,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request,
         body: RejectRequest | None = None,
     ) -> MissionRecord:
+        _require(request, "operator")
         _, _, orch, ws = _ctx(request)
         try:
             record = orch.reject_mission(mission_id, reason=(body.reason if body else "Rejected"))
@@ -351,6 +404,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         camera_mode: Annotated[Literal["eo", "thermal"], Form()] = "eo",
         site_id: Annotated[str | None, Form()] = None,
     ) -> dict[str, Any]:
+        _require(request, "operator")
         _, _, orch, ws = _ctx(request)
         data = await file.read()
         if not data:
@@ -378,11 +432,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         limit: int = 30,
         site_id: str | None = None,
     ) -> list[MissionRecord]:
+        _require(request, "viewer")
         _, store, _, _ = _ctx(request)
         return store.list_missions(limit=limit, site_id=site_id)
 
     @app.get("/api/v1/missions/{mission_id}", response_model=MissionRecord)
     def get_mission(mission_id: str, request: Request) -> MissionRecord:
+        _require(request, "viewer")
         _, store, _, _ = _ctx(request)
         mission = store.get_mission(mission_id)
         if not mission:
@@ -391,6 +447,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/missions/{mission_id}/trace")
     def get_mission_trace(mission_id: str, request: Request) -> dict[str, Any]:
+        _require(request, "viewer")
         _, store, _, _ = _ctx(request)
         mission = store.get_mission(mission_id)
         if not mission:
@@ -406,6 +463,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/missions/{mission_id}/export/qgc")
     def export_mission_qgc(mission_id: str, request: Request) -> Response:
+        _require(request, "viewer")
         _, store, orch, _ = _ctx(request)
         mission = store.get_mission(mission_id)
         if not mission:
@@ -420,6 +478,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/missions/{mission_id}/export/waypoints", response_class=PlainTextResponse)
     def export_mission_wpl(mission_id: str, request: Request) -> PlainTextResponse:
+        _require(request, "viewer")
         _, store, _, _ = _ctx(request)
         mission = store.get_mission(mission_id)
         if not mission:
@@ -431,6 +490,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/missions/{mission_id}/export/geojson")
     def export_mission_geojson(mission_id: str, request: Request) -> dict[str, Any]:
+        _require(request, "viewer")
         _, store, orch, _ = _ctx(request)
         mission = store.get_mission(mission_id)
         if not mission:
@@ -438,15 +498,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         site = orch.get_active_site(mission.site_id)
         return export_geojson(site, mission)
 
+    @app.get("/api/v1/missions/{mission_id}/export/ros2")
+    def export_mission_ros2(mission_id: str, request: Request) -> Response:
+        _require(request, "viewer")
+        _, store, orch, _ = _ctx(request)
+        mission = store.get_mission(mission_id)
+        if not mission:
+            raise HTTPException(status_code=404, detail=f"Mission '{mission_id}' not found")
+        site = orch.get_active_site(mission.site_id)
+        ros2_json = json.dumps(export_ros2_nav_path(mission, site), indent=2)
+        return Response(
+            content=ros2_json,
+            media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="{mission_id}_ros2_path.json"'},
+        )
+
     # ── Spatial Memory, Fleet Hardware & E-STOP ──────────────────────────────
 
     @app.get("/api/v1/memory", response_model=list[MemoryEntry])
     def list_memory(request: Request, site_id: str | None = None) -> list[MemoryEntry]:
+        _require(request, "viewer")
         _, store, _, _ = _ctx(request)
         return [entry for entry, _ in store.list_memories(site_id=site_id)]
 
     @app.post("/api/v1/memory/feedback", response_model=MemoryEntry)
     async def submit_feedback(feedback: FeedbackRequest, request: Request) -> MemoryEntry:
+        actor = _require(request, "operator")
         _, store, orch, ws = _ctx(request)
         mission = store.get_mission(feedback.mission_id)
         if not mission:
@@ -460,11 +537,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ttl_hours=feedback.ttl_hours,
             allow_suppress_critical=feedback.allow_suppress_critical,
         )
+        append_ledger_block(
+            store=store,
+            entry_type="MEMORY_PINNED",
+            mission_id=mission.mission_id,
+            site_id=mission.site_id,
+            actor=actor,
+            payload={
+                "memory_id": entry.memory_id,
+                "zone_id": entry.zone_id,
+                "lat": entry.lat,
+                "lon": entry.lon,
+            },
+        )
         await ws.broadcast({"event": "memory_added", "memory": entry.model_dump()})
         return entry
 
     @app.delete("/api/v1/memory/{memory_id}")
     async def delete_memory(memory_id: str, request: Request) -> dict[str, Any]:
+        _require(request, "operator")
         _, store, _, ws = _ctx(request)
         deleted = store.delete_memory(memory_id)
         if not deleted:
@@ -474,11 +565,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/fleet/status", response_model=FleetStatus)
     def fleet_status(request: Request) -> FleetStatus:
+        _require(request, "viewer")
         _, _, orch, _ = _ctx(request)
         return orch.get_fleet_status()
 
     @app.put("/api/v1/fleet/config", response_model=FleetConfig)
     async def update_fleet_config(config: FleetConfig, request: Request) -> FleetConfig:
+        _require(request, "admin")
         _, _, orch, ws = _ctx(request)
         updated = orch.update_fleet_config(config)
         await ws.broadcast({"event": "fleet_updated", "config": updated.model_dump()})
@@ -489,6 +582,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request,
         body: EstopRequest | None = None,
     ) -> dict[str, Any]:
+        _require(request, "operator")
         _, _, orch, ws = _ctx(request)
         res = orch.trigger_estop(reason=(body.reason if body else "Operator Emergency Stop"))
         await ws.broadcast({"event": "estop_changed", **res})
@@ -496,20 +590,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/v1/fleet/estop/clear")
     async def clear_estop(request: Request) -> dict[str, Any]:
+        _require(request, "operator")
         _, _, orch, ws = _ctx(request)
         res = orch.clear_estop()
         await ws.broadcast({"event": "estop_changed", **res})
         return res
 
-    # ── Audit Verification, Debugger & Flinks VMS ────────────────────────────
+    # ── Audit Verification, Ledger, Debugger & Flinks VMS ────────────────────
 
     @app.get("/api/v1/audit/verify", response_model=AuditVerification)
     def verify_audit(request: Request) -> AuditVerification:
+        _require(request, "viewer")
         _, _, orch, _ = _ctx(request)
         return orch.verify_audit_chain()
 
+    @app.get("/api/v1/audit/ledger", response_model=list[LedgerEntry])
+    def list_audit_ledger(request: Request, limit: int = 100) -> list[LedgerEntry]:
+        _require(request, "viewer")
+        _, store, _, _ = _ctx(request)
+        return store.list_ledger_entries(limit=limit)
+
+    @app.get("/api/v1/audit/events", response_model=list[AuditEvent])
+    def list_audit_events(request: Request, limit: int = 100) -> list[AuditEvent]:
+        _require(request, "viewer")
+        _, store, _, _ = _ctx(request)
+        return store.list_audit_events(limit=limit)
+
     @app.post("/api/v1/debug/ask", response_model=DebugAnswer)
     def debug_ask(body: DebugQueryRequest, request: Request) -> DebugAnswer:
+        _require(request, "viewer")
         s, store, _, _ = _ctx(request)
         return ask_log_debugger(
             question=body.question,
@@ -520,6 +629,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/mock-vms/events")
     def list_mock_vms(request: Request, limit: int = 30) -> list[dict[str, Any]]:
+        _require(request, "viewer")
         _, store, _, _ = _ctx(request)
         return store.list_vms_events(limit=limit)
 
@@ -530,6 +640,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/v1/reset")
     async def reset_demo(request: Request) -> dict[str, Any]:
+        _require(request, "admin")
         s, store, _, ws = _ctx(request)
         store.clear_all(keep_sites=True)
         if s.traces_path.exists():

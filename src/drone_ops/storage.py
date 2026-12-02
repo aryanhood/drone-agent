@@ -13,6 +13,7 @@ from drone_ops.models import (
     AuditEvent,
     FleetConfig,
     FlinkDelivery,
+    LedgerEntry,
     MemoryEntry,
     MissionRecord,
     SiteProfile,
@@ -98,6 +99,19 @@ class OpsStore:
                     event_type TEXT NOT NULL,
                     actor TEXT NOT NULL,
                     details_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS audit_ledger (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    entry_id TEXT UNIQUE NOT NULL,
+                    entry_type TEXT NOT NULL,
+                    mission_id TEXT,
+                    site_id TEXT,
+                    actor TEXT NOT NULL,
+                    prev_hash TEXT NOT NULL,
+                    entry_hash TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
                 """
@@ -225,35 +239,69 @@ class OpsStore:
     def get_latest_audit_hash(self) -> str:
         with self._lock, closing(self._connect()) as conn:
             row = conn.execute(
-                "SELECT audit_sha256 FROM missions ORDER BY seq DESC LIMIT 1"
+                """
+                SELECT audit_sha256 FROM missions
+                WHERE prev_audit_sha256 != 'PENDING' AND final_verdict != 'AWAITING_APPROVAL'
+                ORDER BY seq DESC LIMIT 1
+                """
             ).fetchone()
         return str(row["audit_sha256"]) if row else "GENESIS"
 
     def save_mission(self, mission: MissionRecord) -> None:
         with self._lock, closing(self._connect()) as conn:
             existing = conn.execute(
-                "SELECT seq FROM missions WHERE mission_id = ?",
+                "SELECT seq, prev_audit_sha256, final_verdict FROM missions WHERE mission_id = ?",
                 (mission.mission_id,),
             ).fetchone()
             if existing:
-                conn.execute(
-                    """
-                    UPDATE missions
-                    SET site_id = ?, created_at = ?, final_verdict = ?, zone_id = ?,
-                        prev_audit_sha256 = ?, audit_sha256 = ?, payload_json = ?
-                    WHERE mission_id = ?
-                    """,
-                    (
-                        mission.site_id,
-                        mission.created_at,
-                        mission.final_verdict,
-                        mission.alarm.zone_id,
-                        mission.prev_audit_sha256,
-                        mission.audit_sha256,
-                        mission.model_dump_json(),
-                        mission.mission_id,
-                    ),
+                was_pending = (
+                    existing["prev_audit_sha256"] == "PENDING"
+                    or existing["final_verdict"] == "AWAITING_APPROVAL"
                 )
+                now_finalized = (
+                    mission.prev_audit_sha256 != "PENDING"
+                    and mission.final_verdict != "AWAITING_APPROVAL"
+                )
+                if was_pending and now_finalized:
+                    # Promote from pending slot to the tip of the finalized chronological chain
+                    conn.execute("DELETE FROM missions WHERE mission_id = ?", (mission.mission_id,))
+                    conn.execute(
+                        """
+                        INSERT INTO missions
+                            (mission_id, site_id, created_at, final_verdict, zone_id,
+                             prev_audit_sha256, audit_sha256, payload_json)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            mission.mission_id,
+                            mission.site_id,
+                            mission.created_at,
+                            mission.final_verdict,
+                            mission.alarm.zone_id,
+                            mission.prev_audit_sha256,
+                            mission.audit_sha256,
+                            mission.model_dump_json(),
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE missions
+                        SET site_id = ?, created_at = ?, final_verdict = ?, zone_id = ?,
+                            prev_audit_sha256 = ?, audit_sha256 = ?, payload_json = ?
+                        WHERE mission_id = ?
+                        """,
+                        (
+                            mission.site_id,
+                            mission.created_at,
+                            mission.final_verdict,
+                            mission.alarm.zone_id,
+                            mission.prev_audit_sha256,
+                            mission.audit_sha256,
+                            mission.model_dump_json(),
+                            mission.mission_id,
+                        ),
+                    )
             else:
                 conn.execute(
                     """
@@ -274,6 +322,18 @@ class OpsStore:
                     ),
                 )
             conn.commit()
+
+    def get_mission_by_idempotency_key(self, idempotency_key: str) -> MissionRecord | None:
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM missions WHERE payload_json LIKE ? ORDER BY seq DESC LIMIT 10",
+                (f"%{idempotency_key}%",),
+            ).fetchall()
+        for r in rows:
+            m = MissionRecord.model_validate_json(r["payload_json"])
+            if m.alarm.idempotency_key == idempotency_key:
+                return m
+        return None
 
     def get_mission(self, mission_id: str) -> MissionRecord | None:
         with self._lock, closing(self._connect()) as conn:
@@ -497,6 +557,79 @@ class OpsStore:
             for r in rows
         ]
 
+    # ── Append-Only Cryptographic Audit Ledger ───────────────────────────────
+
+    def get_latest_ledger_hash(self) -> str:
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT entry_hash FROM audit_ledger ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+        return str(row["entry_hash"]) if row else "GENESIS"
+
+    def append_ledger_entry(self, entry: LedgerEntry) -> LedgerEntry:
+        with self._lock, closing(self._connect()) as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO audit_ledger
+                    (entry_id, entry_type, mission_id, site_id, actor, prev_hash, entry_hash, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    entry.entry_id,
+                    entry.entry_type,
+                    entry.mission_id,
+                    entry.site_id,
+                    entry.actor,
+                    entry.prev_hash,
+                    entry.entry_hash,
+                    json.dumps(entry.payload, sort_keys=True, separators=(",", ":")),
+                    entry.created_at,
+                ),
+            )
+            conn.commit()
+            return entry.model_copy(update={"seq": int(cur.lastrowid or 0)})
+
+    def list_ledger_entries(self, limit: int = 100) -> list[LedgerEntry]:
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM audit_ledger ORDER BY seq DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            LedgerEntry(
+                seq=int(r["seq"]),
+                entry_id=r["entry_id"],
+                entry_type=r["entry_type"],
+                mission_id=r["mission_id"],
+                site_id=r["site_id"],
+                actor=r["actor"],
+                prev_hash=r["prev_hash"],
+                entry_hash=r["entry_hash"],
+                payload=json.loads(r["payload_json"]),
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]
+
+    def list_ledger_chronological(self) -> list[LedgerEntry]:
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute("SELECT * FROM audit_ledger ORDER BY seq ASC").fetchall()
+        return [
+            LedgerEntry(
+                seq=int(r["seq"]),
+                entry_id=r["entry_id"],
+                entry_type=r["entry_type"],
+                mission_id=r["mission_id"],
+                site_id=r["site_id"],
+                actor=r["actor"],
+                prev_hash=r["prev_hash"],
+                entry_hash=r["entry_hash"],
+                payload=json.loads(r["payload_json"]),
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]
+
     def clear_all(self, keep_sites: bool = True) -> None:
         with self._lock, closing(self._connect()) as conn:
             conn.executescript(
@@ -505,6 +638,7 @@ class OpsStore:
                 DELETE FROM spatial_memory;
                 DELETE FROM mock_vms_events;
                 DELETE FROM audit_events;
+                DELETE FROM audit_ledger;
                 """
             )
             if not keep_sites:

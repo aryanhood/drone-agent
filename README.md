@@ -3,43 +3,44 @@
 </p>
 
 <p align="center">
-  <strong>v2.0</strong> · <strong>Python 3.12 + FastAPI + WebSockets</strong> · <strong>React 19 + TypeScript</strong> · <strong>MAVLink v2 + QGC .plan</strong> · <strong>35/35 Tests Passing</strong> · <strong>100% Air-Gapped Ready</strong>
+  <strong>v2.0</strong> · <strong>Python 3.12 + FastAPI + WebSockets</strong> · <strong>React 19 + TypeScript</strong> · <strong>ROS 2 + MAVLink v2 + QGC</strong> · <strong>42/42 Tests Passing</strong> · <strong>100% Air-Gapped Ready</strong>
 </p>
 
 ---
 
-## First-Principles Autonomous Drone Architecture
+## First-Principles Autonomous Drone & Robotics Architecture
 
-Autonomous **Drone-in-a-Box** operations at global industrial sites (refineries, utility solar fields, and maritime container terminals) fail when software treats flight safety as prompt engineering or assumes clean cloud connectivity. **DroneOps X2** separates **deterministic physics & safety gates** from **closed-loop agentic perception & memory**:
+Autonomous **Drone-in-a-Box** operations at global industrial sites (refineries, utility solar fields, and maritime terminals) fail when software treats flight safety as prompt engineering, ignores computational geometry or aerodynamics, or assumes uninterrupted cloud connectivity. **DroneOps X2** separates **deterministic CS/physics safety gates & formal state machines** from **closed-loop agentic perception & spatial memory**:
 
-| Real-World 2026 Challenge | First-Principles Engineering Solution | Physical Outcome |
+| Real-World Challenge | Computer Science & Robotics First-Principles Solution | Physical & Operational Outcome |
 | :--- | :--- | :--- |
-| **Obstacles & restricted airspace** | **ENU Visibility-Graph A\* Planner** (`flight/planner.py`) | Projects WGS84 coordinates to local East-North meters, inflates NFZs with miter-clamped safety buffers, and routes collision-free outbound + RTH waypoints. |
-| **Wind turbulence vs. headwind drain** | **3-Sample Median + Gust Spread + Energy Budget** (`flight/physics.py`) | Rejects 1-second sensor spikes (`[21.0, 41.5, 22.0] -> 22.0`), blocks violent gust shear, and computes leg-by-leg headwind drag to enforce a 20% landing battery reserve. |
-| **Sun glare & high-altitude blur** | **Optical GSD Gate + Closed-Loop Thermal Recovery** (`perception/quality_gate.py`) | Measures Laplacian sharpness, glare ratio, and cm/px GSD; automatically commands the drone to descend and switch to Thermal IR rather than guessing *"All Clear"*. |
-| **Repeat site false alarms** | **Site-Scoped Spatial-Temporal RAG Memory** (`memory/spatial_rag.py`) | Pins operator corrections to GPS coordinates with optional TTL expiration and a safety guard preventing unapproved suppression of `critical` alarms. |
-| **Physical drone & GCS interoperability** | **Hardware Abstraction Layer + MAVLink v2 + QGC** (`adapters/`, `flight/exporters.py`) | Pure-Python MAVLink v2 UDP codec (`HEARTBEAT`, `SYS_STATUS`, `GPS_RAW_INT`, `MISSION_ITEM_INT`, `COMMAND_LONG`), HTTP Companion bridge, and QGroundControl `.plan` / `.waypoints` / GeoJSON exports. |
-| **Human governance & tamper-proof audit** | **Supervised HITL + Global E-STOP + Chained SHA-256** (`agents/incident_agent.py`) | Supports Autonomous, Supervised (Approve/Reject), and Manual Standby modes, instant E-STOP interlock, and a GENESIS-linked SHA-256 ledger verifiable offline. |
+| **Concurrent flight safety & state invariants** | **Deterministic Aircraft FSM + Single-Flight Lease** (`core/fsm.py`) & **Typed Pub/Sub EventBus** (`core/event_bus.py`) | Enforces valid transitions (`DOCKED -> PREFLIGHT -> LAUNCHING -> TRANSIT -> INSPECTING -> RTH -> LANDED`), locks exclusive physical aircraft slots, and supports instant `ESTOP_HOLD` from any state. |
+| **Obstacles, concave perimeters & 3D NFZs** | **Local ENU Projection, Andrew's Monotone Chain Convex Hull, Exact Concave Segment-in-Polygon & 3D Visibility-Graph A\*** (`flight/airspace.py`, `flight/planner.py`) | Projects WGS84 to local East-North meters, builds self-intersection-free inflated NFZ obstacles, performs per-NFZ buffer relaxation, evaluates 3D overflight above finite NFZ ceilings, and computes collision-free outbound + RTH corridors. |
+| **Crosswind crab angle & headwind battery drain** | **3-Sample Median Filter + 2D Wind Triangle Kinematics ($\vec{v}_g = \vec{v}_a + \vec{v}_w$)** (`flight/physics.py`) | Rejects 1-second eddy spikes (`[21.0, 41.5, 22.0] -> 22.0`), resolves crosswind crab angles & aerodynamic drag power penalties leg-by-leg, allows valid tailwind groundspeeds, blocks infeasible crosswinds, and enforces a 20% landing reserve. |
+| **Sun glare, darkness & high-altitude blur** | **Optical GSD Gate + Laplacian Variance + Closed-Loop Thermal Recovery** (`perception/quality_gate.py`) | Measures pixel-level sharpness, glare ratio, and cm/px GSD; autonomously commands `MAV_CMD_DO_REPOSITION` / gimbal pitch and switches to Thermal IR rather than guessing *"All Clear"*. |
+| **Repeat site false alarms** | **Site-Scoped Sublinear TF-IDF + Char-3gram Spatial-Temporal RAG** (`memory/spatial_rag.py`) | Pins operator corrections to GPS coordinates with TTL expiration and a safety guard preventing unapproved suppression of `critical` alarms. |
+| **ROS 2, PX4/ArduPilot & GCS interoperability** | **Hardware Abstraction Layer: MAVLink v2 UDP Handshake, ROS 2 `rosbridge` + `rclpy` Node, & Exporters** (`adapters/`, `ros2/drone_ops_ros2_bridge/`, `flight/exporters.py`) | Pure-Python MAVLink v2 codec (`HEARTBEAT` 1 Hz GCS keepalive, `MISSION_COUNT -> MISSION_REQUEST_INT -> MISSION_ITEM_INT -> MISSION_ACK`, `WIND_COV`, `MAV_CMD_DO_REPOSITION`), `Ros2BridgeAdapter` + `rclpy` package, and QGC `.plan` / `.waypoints` / GeoJSON / ROS 2 `nav_msgs/msg/Path` exports. |
+| **Governance, RBAC, Observability & Immutable Audit** | **Append-Only Chained SHA-256 Ledger, Byte-Exact HMAC-SHA256, Optional RBAC & Prometheus `/metrics`** (`agents/incident_agent.py`, `core/auth.py`, `integrations/flinks.py`) | Supports Autonomous, Supervised HITL, and Manual Standby modes, `Idempotency-Key` alarm deduplication, immutable `audit_ledger` + mission chain verification offline (`drone-ops verify-audit`), and Prometheus metrics. |
 
 ---
 
 ## Architecture Pipeline
 
 ```text
-  [Inbound Alarm / Map Pin / Photo Upload]
-                     │
-                     ▼
+  [Inbound SCADA Alarm (Idempotency-Key) / Map Pin / EXIF Photo Upload]
+                                    │
+                                    ▼
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ 1. DISPATCH AGENT (Deterministic Safety & Robotics Gate)            │
+  │ 1. DISPATCH AGENT (AircraftFSM + Deterministic Safety Gate)         │
   │   • E-STOP & Autonomy Mode (Autonomous / Supervised / Standby)      │
-  │   • Dock Link, GNSS (Sats + HDOP), C2 Signal, Median Wind & Shear   │
-  │   • 3D ENU Visibility-Graph A* NFZ Route + Headwind Energy Budget   │
+  │   • Dock/ROS2/MAVLink Link, GNSS (Sats + HDOP), C2 Signal           │
+  │   • 3-Sample Median Wind + 2D Wind Triangle + 3D ENU A* NFZ Route   │
   └──────────────────┬──────────────────────────────────────────────────┘
-                     │ Approved (or Paused for HITL Approval)
+                     │ Approved (or Queued to audit_ledger for HITL)
                      ▼
   ┌─────────────────────────────────────────────────────────────────────┐
   │ 2. PERCEPTION & MEMORY AGENT (Closed-Loop Execution)                │
-  │   • DroneAdapter HAL (Digital Twin / MAVLink v2 UDP / HTTP Bridge)  │
+  │   • DroneAdapter HAL (Digital Twin / MAVLink v2 / ROS 2 / HTTP)     │
   │   • Optical GSD + Laplacian Sharpness + Glare Quality Gate          │
   │   • Auto-Recovery: Descend & Pitch Gimbal + Switch to Thermal IR    │
   │   • Gemini 4 / Ollama / OpenAI-Compat / Offline CV + Spatial RAG    │
@@ -47,40 +48,42 @@ Autonomous **Drone-in-a-Box** operations at global industrial sites (refineries,
                      │
                      ▼
   ┌─────────────────────────────────────────────────────────────────────┐
-  │ 3. INCIDENT, FLINKS & AUDIT AGENT                                   │
-  │   • Chained SHA-256 Hash Ledger (GENESIS -> ... -> Head)            │
-  │   • HMAC-SHA256 Outbound Flinks Webhook + Trace Waterfall + Log Q&A │
+  │ 3. INCIDENT, FLINKS & APPEND-ONLY AUDIT AGENT                       │
+  │   • Immutable Append-Only SHA-256 Ledger + Mission Hash Chain       │
+  │   • Byte-Exact HMAC-SHA256 Outbound Webhooks + Prometheus /metrics  │
   └─────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## Live Console Walkthrough
+## Ergonomic Console Walkthrough (2D Tactical, 3D Spatial AR & Shift Themes)
 
-### 1. Daylight Light Mode — Tactical Airspace Map & A\* NFZ Detour
-Click anywhere on the interactive map to preview a collision-free A\* route and launch an inspection, or run built-in scenarios across **Rotterdam Petrochemical Terminal**, **Mojave Utility Solar & 500kV Substation**, and **Singapore Tuas Container Terminal**.
+Designed for 5–6 hour human operator shifts with **Inter + Plus Jakarta Sans + JetBrains Mono** typography, **Daylight**, **Calm Dusk**, and **Night** themes, and an interactive **2D / 3D Spatial AR** airspace twin with a live trajectory replay scrubber and vertical altitude profile.
 
-![Live Ops Light Mode and A* NFZ Detour](assets/screenshots/01_live_ops_light.png)
+### 1. Daylight Mode — 2D Tactical Airspace, A\* NFZ Detour & Vertical Elevation Profile
+Click anywhere on the 2D airspace map to preview a collision-free A\* route and launch an inspection, or dispatch built-in scenarios across **Rotterdam Petrochemical Terminal**, **Mojave Utility Solar & 500kV Substation**, and **Singapore Tuas Container Terminal**.
 
-### 2. Soft Midnight Dark Mode — Autonomous Glare Recovery & Silenced GPS Pins
-Toggle seamlessly between Daylight Light Mode and Soft Midnight Dark Mode. When an 85m EO pass is blinded by sun glare, the Perception Agent autonomously descends to 35m and switches to Thermal IR, while GPS-pinned Spatial Memory silences recurring steam/exhaust false alarms.
+![Daylight 2D Tactical Airspace and A* NFZ Detour](assets/screenshots/01_live_ops_light.png)
 
-![Live Ops Dark Mode and Silenced Spatial Pin](assets/screenshots/02_live_ops_dark.png)
+### 2. Night Cockpit Mode — Interactive 3D Spatial AR Twin & Autonomous Glare Recovery
+Orbit and zoom in **3D Spatial** mode to inspect extruded 3D No-Fly Zone prisms, ground-projected EO/Thermal sensor FOV cones, vertical elevation drop profiles (`85m EO -> 35m Thermal IR`), and scrub step-by-step through mission telemetry history.
 
-### 3. Multi-Site Management & Dynamic No-Fly Zones
-Switch global deployment sites, deploy custom physical sites, tune wind/battery/GSD safety limits, and manage altitude-layered No-Fly Zones and silenced GPS pins.
+![Night 3D Spatial AR View and Autonomous Glare Recovery](assets/screenshots/02_live_ops_dark.png)
+
+### 3. Multi-Site Management, Safety Limits & Dynamic No-Fly Zones
+Switch global deployment sites, deploy custom physical sites, tune wind/battery/GSD safety envelopes, and manage altitude-layered No-Fly Zones and silenced GPS pins.
 
 ![Sites and Geofences Management](assets/screenshots/03_sites_geofences.png)
 
-### 4. Hardware HAL & Outbound Signed Alert Webhooks
-Switch seamlessly between Digital Twin, MAVLink v2 UDP, and HTTP Companion adapters while inspecting HMAC-SHA256 signed outbound Flink VMS deliveries.
+### 4. Hardware HAL (Digital Twin, MAVLink v2, ROS 2 Bridge), FSM & Signed Webhooks
+Switch seamlessly between Digital Twin, MAVLink v2 UDP, ROS 2 `rosbridge` WebSocket, and HTTP Companion adapters while monitoring `AircraftFSM` / `EventBus` telemetry and byte-exact HMAC-SHA256 outbound Flinks deliveries.
 
-![Hardware Adapter and Outbound Webhooks](assets/screenshots/04_hardware_webhooks.png)
+![Hardware HAL, ROS 2, Aircraft FSM and Outbound Webhooks](assets/screenshots/04_hardware_webhooks.png)
 
-### 5. Tamper-Evident Chained SHA-256 Audit Ledger
-Every flight record links cryptographically from `GENESIS` to the latest mission hash and can be verified offline with one click or via `drone-ops verify-audit`.
+### 5. Tamper-Evident Append-Only SHA-256 Audit Ledger
+Every lifecycle transition (`MISSION_QUEUED`, `MISSION_APPROVED`, `MISSION_COMPLETED`, `ESTOP_TRIGGERED`, `MEMORY_PINNED`) appends an immutable hash-chained block verifiable offline in one click or via `drone-ops verify-audit`.
 
-![Tamper-Evident Chained SHA-256 Audit Ledger](assets/screenshots/05_audit_ledger.png)
+![Tamper-Evident Append-Only Audit Ledger](assets/screenshots/05_audit_ledger.png)
 
 ---
 
@@ -98,28 +101,31 @@ pip install -e ".[dev]"
 drone-ops serve
 ```
 
-Open **http://127.0.0.1:8080** (interactive OpenAPI docs at **http://127.0.0.1:8080/docs**).
+Open **http://127.0.0.1:8080** (interactive OpenAPI docs at **http://127.0.0.1:8080/docs**, Prometheus metrics at **http://127.0.0.1:8080/metrics**).
 
-### CLI, Hardware & Docker Workflows
+### CLI, ROS 2, Hardware & Docker Workflows
 * **End-to-End Terminal Walkthrough:** `drone-ops demo`
-* **Verify Cryptographic Audit Ledger:** `drone-ops verify-audit`
-* **Export Mission to QGroundControl / MAVLink / GeoJSON:** `drone-ops export-plan <MISSION_ID> --format qgc`
+* **Verify Append-Only Ledger & Mission Hash Chain:** `drone-ops verify-audit`
+* **Export Mission to ROS 2 / QGC / MAVLink / GeoJSON:** `drone-ops export-plan <MISSION_ID> --format ros2` (or `qgc`, `waypoints`, `geojson`)
+* **Start ROS 2 `rclpy` Companion Bridge (in a ROS 2 Humble/Jazzy workspace):** `ros2 run drone_ops_ros2_bridge drone_ops_bridge` (package at [`ros2/drone_ops_ros2_bridge/`](ros2/drone_ops_ros2_bridge/))
 * **Start MCP 2.x Read-Only Server:** `drone-ops mcp`
 * **Multi-Stage Docker Build (Node 22 + Python 3.12):** `docker compose up --build`
 * **Frontend Dev Server (React 19 + Vite):** `cd frontend && npm install && npm run dev`
-* **Run Full Verification Suite:** `pytest -v` (35 tests) and `ruff check src tests`
+* **Run Full Verification Suite:** `pytest -v` (42 tests) and `ruff check src tests`
 
-*(Configure `GEMINI_API_KEY` with `GEMINI_MODEL=gemini-4-hydrogen`, `VLM_PROVIDER=ollama`, or `VLM_BASE_URL` for on-prem OpenAI-compatible VLMs in `.env`; see [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) and [`postman/flinks_collection.json`](postman/flinks_collection.json).)*
+*(Configure `GEMINI_API_KEY` with `GEMINI_MODEL=gemini-4-hydrogen`, `VLM_PROVIDER=ollama`, `VLM_BASE_URL` for on-prem OpenAI-compatible VLMs, or `AUTH_ENABLED=true` + `API_TOKENS` for RBAC in `.env`; see [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) and [`postman/flinks_collection.json`](postman/flinks_collection.json).)*
 
 ---
 
 ## Project Layout
 
-* [`src/drone_ops/flight/`](src/drone_ops/flight/) — Local ENU coordinate projections, mitered polygon inflation, A\* NFZ route planner, headwind energy physics, optical GSD math, and QGC/MAVLink/GeoJSON exporters.
-* [`src/drone_ops/adapters/`](src/drone_ops/adapters/) — `DroneAdapter` HAL (`DigitalTwinAdapter`, pure-Python `MavlinkAdapter` UDP codec, `HttpCompanionAdapter`, and EXIF-capable `CameraManager`).
+* [`src/drone_ops/core/`](src/drone_ops/core/) — Formal `AircraftFSM` with single-flight mission leases, ROS-style typed pub/sub `EventBus`, optional RBAC guard (`viewer` / `operator` / `admin`), and Prometheus `/metrics`.
+* [`src/drone_ops/flight/`](src/drone_ops/flight/) — Local ENU projections, Andrew's Monotone Chain convex hull, exact concave segment-in-polygon, self-intersection-safe polygon inflation, 3D A\* NFZ + overflight planner, 2D wind-triangle energy physics, optical GSD math, and ROS 2 `nav_msgs/Path` / QGC / MAVLink / GeoJSON exporters.
+* [`src/drone_ops/adapters/`](src/drone_ops/adapters/) — `DroneAdapter` HAL (`DigitalTwinAdapter`, pure-Python `MavlinkAdapter` with mission handshake & 1 Hz GCS heartbeat, `Ros2BridgeAdapter`, HMAC-signed `HttpCompanionAdapter`, and EXIF-capable `CameraManager`).
+* [`ros2/drone_ops_ros2_bridge/`](ros2/drone_ops_ros2_bridge/) — Installable `ament_python` ROS 2 `rclpy` companion node bridging MAVROS2/PX4 topics (`/mavros/global_position/global`, `/mavros/battery`, `/mavros/local_position/velocity_local`) and `/drone_ops/estop` with DroneOps X2.
 * [`src/drone_ops/sites/`](src/drone_ops/sites/) — Global industrial site presets (Rotterdam, Mojave Solar, Singapore Port) + scenario resolution.
 * [`src/drone_ops/perception/`](src/drone_ops/perception/) — Physics perception quality gate (Laplacian variance, glare, darkness, GSD) and multimodal VLM/CV engine (`gemini-4-hydrogen` Interactions API, Ollama, OpenAI-compat, offline CV).
-* [`src/drone_ops/agents/`](src/drone_ops/agents/) — Closed-loop `Dispatch -> Perception+Recovery+Memory -> Incident+Audit` orchestrator and grounded AI Log Debugger.
-* [`src/drone_ops/api/app.py`](src/drone_ops/api/app.py) — FastAPI REST + `/ws/live` WebSocket backend.
-* [`frontend/`](frontend/) — Clean React 19 + TypeScript + Vite tactical console compiled into [`src/drone_ops/ui/dist/`](src/drone_ops/ui/dist/).
-* [`tests/`](tests/) — 35 automated tests covering geometry, A\* corridors, energy physics, MAVLink v2 UDP loopback, EXIF photo upload, HITL approvals, E-STOP, spatial memory guards, and hash-chain tampering detection.
+* [`src/drone_ops/agents/`](src/drone_ops/agents/) — Closed-loop `Dispatch -> Perception+Recovery+Memory -> Incident+Append-Only Audit` orchestrator and grounded AI Log Debugger.
+* [`src/drone_ops/api/app.py`](src/drone_ops/api/app.py) — FastAPI REST + `/ws/live` WebSocket + `/metrics` backend.
+* [`frontend/`](frontend/) — React 19 + TypeScript + Vite console with interactive 2D Tactical + 3D Spatial AR twin, Trajectory Replay Scrubber, Daylight/Calm Dusk/Night themes, compiled into [`src/drone_ops/ui/dist/`](src/drone_ops/ui/dist/).
+* [`tests/`](tests/) — 42 automated tests covering geometry, 3D A\* corridors, 2D wind-triangle physics, MAVLink v2 handshake & `WIND_COV`, ROS 2 `rosbridge` & `nav_msgs/Path`, byte-exact HMAC, FSM, EventBus, RBAC, Prometheus, EXIF upload, spatial memory guards, and append-only ledger tampering detection.

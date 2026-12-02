@@ -129,7 +129,7 @@ class FlightPlan(BaseModel):
 
 
 class EnergyBudget(BaseModel):
-    """Physics-based battery & headwind endurance check."""
+    """Physics-based battery & 2D wind-triangle endurance check."""
 
     estimated_flight_time_s: float
     outbound_drain_pct: float
@@ -140,12 +140,16 @@ class EnergyBudget(BaseModel):
     projected_landing_battery_pct: float
     reserve_required_pct: float
     safe: bool
+    wind_triangle_feasible: bool = True
+    min_groundspeed_mps: float = 0.0
+    max_crab_angle_deg: float = 0.0
 
 
 class AlarmWebhook(BaseModel):
     """Inbound SCADA / perimeter / manual alarm payload sent through Flinks."""
 
     alarm_id: str = Field(default_factory=lambda: short_id("alm"))
+    idempotency_key: str | None = None
     site_id: str | None = None
     source: str = Field(default="scada-perimeter", min_length=1)
     zone_id: str = Field(..., min_length=1)
@@ -394,13 +398,38 @@ class DebugAnswer(BaseModel):
 
 
 class AuditVerification(BaseModel):
-    """Cryptographic verification of the entire mission audit hash chain."""
+    """Cryptographic verification of the entire mission audit hash chain and append-only ledger."""
 
     valid: bool
     checked_missions: int
     head_hash: str
     broken_at_mission_id: str | None = None
     details: str
+    checked_ledger_entries: int = 0
+    ledger_head_hash: str = "GENESIS"
+
+
+class LedgerEntry(BaseModel):
+    """Immutable append-only cryptographic audit block for governance & mission lifecycle."""
+
+    seq: int = 0
+    entry_id: str = Field(default_factory=lambda: short_id("ldg"))
+    entry_type: Literal[
+        "MISSION_QUEUED",
+        "MISSION_APPROVED",
+        "MISSION_REJECTED",
+        "MISSION_COMPLETED",
+        "ESTOP_TRIGGERED",
+        "ESTOP_CLEARED",
+        "MEMORY_PINNED",
+    ]
+    mission_id: str | None = None
+    site_id: str | None = None
+    actor: str = "system"
+    prev_hash: str = "GENESIS"
+    entry_hash: str = ""
+    payload: dict[str, Any] = Field(default_factory=dict)
+    created_at: str = Field(default_factory=utc_now_iso)
 
 
 class AuditEvent(BaseModel):
@@ -417,9 +446,10 @@ class FleetConfig(BaseModel):
     """Runtime-persisted fleet adapter, autonomy, and camera settings."""
 
     active_site_id: str = "rotterdam_refinery"
-    drone_adapter: Literal["digital_twin", "mavlink", "http_companion"] = "digital_twin"
+    drone_adapter: Literal["digital_twin", "mavlink", "ros2_bridge", "http_companion"] = "digital_twin"
     autonomy_mode: Literal["AUTONOMOUS", "SUPERVISED", "MANUAL_STANDBY"] = "AUTONOMOUS"
     mavlink_uri: str = "udp:0.0.0.0:14540"
+    ros2_bridge_url: str = "ws://127.0.0.1:9090"
     companion_url: str = ""
     camera_snapshot_url: str = ""
     estop_active: bool = False
