@@ -124,7 +124,7 @@ def append_ledger_block(
 
 def verify_mission_chain(store: OpsStore) -> AuditVerification:
     """Walk both the finalized mission chain and append-only audit ledger from GENESIS."""
-    missions = store.list_missions_chronological()
+    rows = store.list_mission_payloads_chronological()
     ledger = store.list_ledger_chronological()
 
     expected_ledger_prev = "GENESIS"
@@ -132,7 +132,7 @@ def verify_mission_chain(store: OpsStore) -> AuditVerification:
         if entry.prev_hash != expected_ledger_prev:
             return AuditVerification(
                 valid=False,
-                checked_missions=len(missions),
+                checked_missions=len(rows),
                 head_hash="GENESIS",
                 broken_at_mission_id=entry.mission_id,
                 details=(
@@ -154,7 +154,7 @@ def verify_mission_chain(store: OpsStore) -> AuditVerification:
         if recomputed_l != entry.entry_hash:
             return AuditVerification(
                 valid=False,
-                checked_missions=len(missions),
+                checked_missions=len(rows),
                 head_hash="GENESIS",
                 broken_at_mission_id=entry.mission_id,
                 details=f"Ledger block digest mismatch at {entry.entry_id} ({entry.entry_type}).",
@@ -163,7 +163,7 @@ def verify_mission_chain(store: OpsStore) -> AuditVerification:
             )
         expected_ledger_prev = entry.entry_hash
 
-    if not missions:
+    if not rows:
         return AuditVerification(
             valid=True,
             checked_missions=0,
@@ -174,54 +174,74 @@ def verify_mission_chain(store: OpsStore) -> AuditVerification:
         )
 
     expected_prev = "GENESIS"
-    for idx, m in enumerate(missions, start=1):
-        is_pending = m.prev_audit_sha256 == "PENDING" or m.final_verdict == "AWAITING_APPROVAL"
-        if not is_pending and m.prev_audit_sha256 != expected_prev:
+    for idx, row in enumerate(rows, start=1):
+        payload = row["payload"]
+        mid = row["mission_id"]
+        if (
+            payload.get("mission_id") != mid
+            or payload.get("site_id") != row["site_id"]
+            or payload.get("final_verdict") != row["final_verdict"]
+            or payload.get("prev_audit_sha256") != row["prev_audit_sha256"]
+            or payload.get("audit_sha256") != row["audit_sha256"]
+        ):
             return AuditVerification(
                 valid=False,
                 checked_missions=idx,
                 head_hash=expected_prev,
-                broken_at_mission_id=m.mission_id,
+                broken_at_mission_id=mid,
+                details=f"SQL column / payload_json mismatch at {mid}: record was modified outside pipeline.",
+                checked_ledger_entries=len(ledger),
+                ledger_head_hash=expected_ledger_prev,
+            )
+
+        is_pending = row["prev_audit_sha256"] == "PENDING" or row["final_verdict"] == "AWAITING_APPROVAL"
+        if not is_pending and row["prev_audit_sha256"] != expected_prev:
+            return AuditVerification(
+                valid=False,
+                checked_missions=idx,
+                head_hash=expected_prev,
+                broken_at_mission_id=mid,
                 details=(
-                    f"Chain link break at {m.mission_id}: expected prev_audit_sha256={expected_prev[:12]}..., "
-                    f"found {m.prev_audit_sha256[:12]}..."
+                    f"Chain link break at {mid}: expected prev_audit_sha256={expected_prev[:12]}..., "
+                    f"found {row['prev_audit_sha256'][:12]}..."
                 ),
                 checked_ledger_entries=len(ledger),
                 ledger_head_hash=expected_ledger_prev,
             )
+
         recomputed = compute_mission_hash(
-            prev_hash=m.prev_audit_sha256,
-            mission_id=m.mission_id,
-            site_id=m.site_id,
-            alarm=m.alarm.model_dump(),
-            flight_plan=m.flight_plan.model_dump() if m.flight_plan else None,
-            energy_budget=m.energy_budget.model_dump() if m.energy_budget else None,
-            dispatch=m.dispatch.model_dump(),
-            telemetry=m.telemetry.model_dump(),
-            recovery_attempts=[r.model_dump() for r in m.recovery_attempts],
-            vision=m.vision.model_dump() if m.vision else None,
-            memory_match=m.memory_match.model_dump() if m.memory_match else None,
-            final_verdict=m.final_verdict,
+            prev_hash=row["prev_audit_sha256"],
+            mission_id=mid,
+            site_id=row["site_id"],
+            alarm=payload["alarm"],
+            flight_plan=payload.get("flight_plan"),
+            energy_budget=payload.get("energy_budget"),
+            dispatch=payload.get("dispatch"),
+            telemetry=payload.get("telemetry"),
+            recovery_attempts=payload.get("recovery_attempts", []),
+            vision=payload.get("vision"),
+            memory_match=payload.get("memory_match"),
+            final_verdict=payload["final_verdict"],
         )
-        if recomputed != m.audit_sha256:
+        if recomputed != row["audit_sha256"]:
             return AuditVerification(
                 valid=False,
                 checked_missions=idx,
                 head_hash=expected_prev,
-                broken_at_mission_id=m.mission_id,
-                details=f"Payload digest mismatch at {m.mission_id}: record was modified outside pipeline.",
+                broken_at_mission_id=mid,
+                details=f"Payload digest mismatch at {mid}: record was modified outside pipeline.",
                 checked_ledger_entries=len(ledger),
                 ledger_head_hash=expected_ledger_prev,
             )
         if not is_pending:
-            expected_prev = m.audit_sha256
+            expected_prev = row["audit_sha256"]
 
     return AuditVerification(
         valid=True,
-        checked_missions=len(missions),
+        checked_missions=len(rows),
         head_hash=expected_prev,
         details=(
-            f"Verified {len(missions)} mission record(s) and {len(ledger)} ledger block(s) "
+            f"Verified {len(rows)} mission record(s) and {len(ledger)} ledger block(s) "
             f"from GENESIS to {expected_prev[:16]}..."
         ),
         checked_ledger_entries=len(ledger),

@@ -8,6 +8,42 @@ import statistics
 from drone_ops.flight.airspace import bearing_deg, haversine_m
 from drone_ops.models import AirframeProfile, EnergyBudget, FlightPlan
 
+_LIPO_OCV_CURVE: tuple[tuple[float, float], ...] = (
+    (0.0, 3.30),
+    (5.0, 3.45),
+    (10.0, 3.58),
+    (20.0, 3.69),
+    (35.0, 3.76),
+    (50.0, 3.82),
+    (70.0, 3.92),
+    (85.0, 4.04),
+    (100.0, 4.20),
+)
+
+
+def estimate_lipo_pack_voltage(
+    soc_pct: float,
+    current_a: float = 0.0,
+    cells: int = 6,
+    base_cell_r_ohm: float = 0.012,
+    temp_c: float = 20.0,
+) -> tuple[float, float]:
+    """Return (pack_voltage_v, loaded_cell_voltage_v) via piecewise OCV + I*R_int sag."""
+    soc = max(0.0, min(100.0, float(soc_pct)))
+    ocv_cell = _LIPO_OCV_CURVE[-1][1]
+    for i in range(len(_LIPO_OCV_CURVE) - 1):
+        s0, v0 = _LIPO_OCV_CURVE[i]
+        s1, v1 = _LIPO_OCV_CURVE[i + 1]
+        if s0 <= soc <= s1:
+            t = (soc - s0) / max(1e-6, s1 - s0)
+            ocv_cell = v0 + t * (v1 - v0)
+            break
+
+    r_factor = 1.0 + 0.035 * (20.0 - temp_c) if temp_c < 20.0 else 1.0
+    cell_v = max(2.8, ocv_cell - max(0.0, float(current_a)) * base_cell_r_ohm * r_factor)
+    pack_v = round(cell_v * cells, 2)
+    return pack_v, round(cell_v, 3)
+
 
 def filter_wind_samples(samples: list[float]) -> tuple[float, float, bool]:
     """Return (sustained_median_kmh, gust_spread_kmh, median_filter_applied)."""

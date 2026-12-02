@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>v2.0</strong> · <strong>Python 3.12 + FastAPI + WebSockets</strong> · <strong>React 19 + TypeScript</strong> · <strong>ROS 2 + MAVLink v2 + QGC</strong> · <strong>42/42 Tests Passing</strong> · <strong>100% Air-Gapped Ready</strong>
+  <strong>v2.0</strong> · <strong>Python 3.12 + FastAPI + WebSockets</strong> · <strong>React 19 + TypeScript</strong> · <strong>ROS 2 + MAVLink v2 + QGC</strong> · <strong>51/51 Tests Passing</strong> · <strong>100% Air-Gapped Ready</strong>
 </p>
 
 ---
@@ -19,7 +19,8 @@ Autonomous **Drone-in-a-Box** operations at global industrial sites (refineries,
 | **Crosswind crab angle & headwind battery drain** | **3-Sample Median Filter + 2D Wind Triangle Kinematics ($\vec{v}_g = \vec{v}_a + \vec{v}_w$)** (`flight/physics.py`) | Rejects 1-second eddy spikes (`[21.0, 41.5, 22.0] -> 22.0`), resolves crosswind crab angles & aerodynamic drag power penalties leg-by-leg, allows valid tailwind groundspeeds, blocks infeasible crosswinds, and enforces a 20% landing reserve. |
 | **Sun glare, darkness & high-altitude blur** | **Optical GSD Gate + Laplacian Variance + Closed-Loop Thermal Recovery** (`perception/quality_gate.py`) | Measures pixel-level sharpness, glare ratio, and cm/px GSD; autonomously commands `MAV_CMD_DO_REPOSITION` / gimbal pitch and switches to Thermal IR rather than guessing *"All Clear"*. |
 | **Repeat site false alarms** | **Site-Scoped Sublinear TF-IDF + Char-3gram Spatial-Temporal RAG** (`memory/spatial_rag.py`) | Pins operator corrections to GPS coordinates with TTL expiration and a safety guard preventing unapproved suppression of `critical` alarms. |
-| **ROS 2, PX4/ArduPilot & GCS interoperability** | **Hardware Abstraction Layer: MAVLink v2 UDP Handshake, ROS 2 `rosbridge` + `rclpy` Node, & Exporters** (`adapters/`, `ros2/drone_ops_ros2_bridge/`, `flight/exporters.py`) | Pure-Python MAVLink v2 codec (`HEARTBEAT` 1 Hz GCS keepalive, `MISSION_COUNT -> MISSION_REQUEST_INT -> MISSION_ITEM_INT -> MISSION_ACK`, `WIND_COV`, `MAV_CMD_DO_REPOSITION`), `Ros2BridgeAdapter` + `rclpy` package, and QGC `.plan` / `.waypoints` / GeoJSON / ROS 2 `nav_msgs/msg/Path` exports. |
+| **ROS 2, PX4/ArduPilot & GCS interoperability** | **Closed-Loop HAL: Signed MAVLink v2 (UDP/TCP/Serial), ROS 2 `rosbridge` + `rclpy`, & Exporters** (`adapters/`, `ros2/drone_ops_ros2_bridge/`, `flight/exporters.py`) | Pure-Python MAVLink v2 codec with optional SHA-256 packet signing, 1 Hz GCS heartbeat, hardware geofence upload (`MAV_MISSION_TYPE_FENCE`), `COMMAND_INT` cm-level reposition, Gimbal Manager v2, closed-loop `COMMAND_ACK` / `MISSION_ITEM_REACHED` / `EXTENDED_SYS_STATE` verification, `Ros2BridgeAdapter` with `rel_alt` AGL separation, and QGC/WPL/GeoJSON/`nav_msgs/Path` exports. |
+| **Avionics health & LiPo cell sag protection** | **GNSS 3D/VDOP, EKF/IMU/Vibration & 6S LiPo Electrochemistry Gates** (`agents/dispatch_agent.py`, `flight/physics.py`) | Preflight deterministically gates on `GPS_RAW_INT` `fix_type`/VDOP, `ESTIMATOR_STATUS`/`EKF_STATUS_REPORT`, `VIBRATION` RMS/clipping, `SYS_STATUS` sensor health bitmasks, `RADIO_STATUS` SNR/sequence PDR, and `BATTERY_STATUS` per-cell voltage sag & temperature limits. |
 | **Governance, RBAC, Observability & Immutable Audit** | **Append-Only Chained SHA-256 Ledger, Byte-Exact HMAC-SHA256, Optional RBAC & Prometheus `/metrics`** (`agents/incident_agent.py`, `core/auth.py`, `integrations/flinks.py`) | Supports Autonomous, Supervised HITL, and Manual Standby modes, `Idempotency-Key` alarm deduplication, immutable `audit_ledger` + mission chain verification offline (`drone-ops verify-audit`), and Prometheus metrics. |
 
 ---
@@ -111,9 +112,24 @@ Open **http://127.0.0.1:8080** (interactive OpenAPI docs at **http://127.0.0.1:8
 * **Start MCP 2.x Read-Only Server:** `drone-ops mcp`
 * **Multi-Stage Docker Build (Node 22 + Python 3.12):** `docker compose up --build`
 * **Frontend Dev Server (React 19 + Vite):** `cd frontend && npm install && npm run dev`
-* **Run Full Verification Suite:** `pytest -v` (42 tests) and `ruff check src tests`
+* **Run Full Verification Suite:** `pytest -v` (51 tests) and `ruff check src tests`
 
 *(Configure `GEMINI_API_KEY` with `GEMINI_MODEL=gemini-4-hydrogen`, `VLM_PROVIDER=ollama`, `VLM_BASE_URL` for on-prem OpenAI-compatible VLMs, or `AUTH_ENABLED=true` + `API_TOKENS` for RBAC in `.env`; see [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) and [`postman/flinks_collection.json`](postman/flinks_collection.json).)*
+
+---
+
+## Hardware Compatibility & Real-World Flight Readiness
+
+We deliberately maintain strict honesty about what runs in software today versus what physical hardware is required outside this platform before unsupervised outdoor BVLOS flight:
+
+* **Implemented & Verified in Software (PX4 / ArduPilot SITL & Companion Ready):**
+  * **Closed-Loop MAVLink v2 Protocol:** UDP, TCP, and Serial (`pyserial`) transports; optional MAVLink v2 SHA-256 packet signing; 1 Hz GCS `HEARTBEAT`; `MISSION_CLEAR_ALL` + hardware geofence upload (`MAV_MISSION_TYPE_FENCE`); `COMMAND_ACK`-verified `DO_SET_MODE` + `ARM` + `MISSION_START`; closed-loop wait for `MISSION_ITEM_REACHED` / `EXTENDED_SYS_STATE` `ON_GROUND`; `COMMAND_INT` $10^{-7}$ deg reposition; and Gimbal Manager v2 (`GIMBAL_MANAGER_SET_PITCHYAW`).
+  * **Avionics & RF Safety Gates:** Real parsing and fail-closed dispatch gating on `GPS_RAW_INT` (`fix_type`, HDOP, VDOP), `ESTIMATOR_STATUS` / `EKF_STATUS_REPORT`, `VIBRATION` / clipping, `SYS_STATUS` sensor health bitmasks, `BATTERY_STATUS` per-cell voltage & temperature, `RADIO_STATUS` RF SNR / sequence Packet Delivery Ratio, and ROS 2 `/mavros/global_position/rel_alt` vs. WGS84 AMSL datum separation.
+  * **Fail-Closed Perception & Provenance:** `CameraManager` refuses to substitute synthetic demo frames when a live hardware adapter is active without a valid `http(s)://` or `rtsp://` camera feed, and the UI separates `SIMULATOR` vs. `LIVE HARDWARE` telemetry and live video vs. captured snapshots.
+* **Physical Hardware & Certifications Still Required Externally Before Unsupervised Outdoor Flight:**
+  * **Independent RF Flight Termination System (FTS):** Software C2 E-STOP (`MAV_CMD_NAV_RETURN_TO_LAUNCH` / `DO_FLIGHTTERMINATION`) does not replace an isolated RF safety link, parachute trigger, and human safety-pilot RC override.
+  * **RTK Base + Visual Precision Landing:** Standard GNSS ($\pm 1.5\text{–}3\text{ m}$) requires NTRIP/RTCM3 (`GPS_RTCM_DATA`) and an IR/AprilTag `LANDING_TARGET` beacon for autonomous box landing, plus **dual-antenna moving-baseline RTK yaw** near 500 kV substations or steel tank farms.
+  * **Physical Dock PLC & Onboard Sense-and-Avoid:** Weatherproof canopy limit switches, charging pogo-pin relay interlocks, physical anemometer Modbus/RS-485 integration, onboard 3D LiDAR/radar (`OBSTACLE_DISTANCE`), ADS-B In, ASTM F3411 Remote ID, and ATEX/IECEx hazardous-area airframe certification.
 
 ---
 
@@ -128,4 +144,4 @@ Open **http://127.0.0.1:8080** (interactive OpenAPI docs at **http://127.0.0.1:8
 * [`src/drone_ops/agents/`](src/drone_ops/agents/) — Closed-loop `Dispatch -> Perception+Recovery+Memory -> Incident+Append-Only Audit` orchestrator and grounded AI Log Debugger.
 * [`src/drone_ops/api/app.py`](src/drone_ops/api/app.py) — FastAPI REST + `/ws/live` WebSocket + `/metrics` backend.
 * [`frontend/`](frontend/) — React 19 + TypeScript + Vite console with interactive 2D Tactical + 3D Spatial AR twin, Trajectory Replay Scrubber, Daylight/Calm Dusk/Night themes, compiled into [`src/drone_ops/ui/dist/`](src/drone_ops/ui/dist/).
-* [`tests/`](tests/) — 42 automated tests covering geometry, 3D A\* corridors, 2D wind-triangle physics, MAVLink v2 handshake & `WIND_COV`, ROS 2 `rosbridge` & `nav_msgs/Path`, byte-exact HMAC, FSM, EventBus, RBAC, Prometheus, EXIF upload, spatial memory guards, and append-only ledger tampering detection.
+* [`tests/`](tests/) — 51 automated tests covering geometry, 3D A\* corridors, 2D wind-triangle + 6S LiPo physics, closed-loop MAVLink v2 (signing, ACK, geofence, EKF/BMS/RF), ROS 2 `rosbridge` & `rel_alt` datum safety, fail-closed camera/companion, schema-safe SHA-256 ledger verification, HMAC, FSM, EventBus, RBAC, EXIF upload, and spatial memory guards.

@@ -16,7 +16,6 @@ from drone_ops.models import (
     FlightPlan,
     SiteProfile,
     TelemetrySnapshot,
-    utc_now_iso,
 )
 
 
@@ -77,6 +76,7 @@ class HttpCompanionAdapter(DroneAdapter):
                 dock_id=site.dock_id,
                 drone_id=site.drone_id,
                 state="PREFLIGHT",
+                telemetry_source="COMPANION_LIVE",
                 dock_online=False,
                 battery_pct=0.0,
                 wind_kmh=0.0,
@@ -85,6 +85,9 @@ class HttpCompanionAdapter(DroneAdapter):
                 lon=site.dock_home.lon,
                 heading_deg=0.0,
                 gps_sats=0,
+                gps_fix_type=0,
+                hdop=9.9,
+                vdop=9.9,
                 link_quality_pct=0.0,
                 estop_active=self._estop_active,
             )
@@ -92,12 +95,15 @@ class HttpCompanionAdapter(DroneAdapter):
             with httpx.Client(timeout=4.0) as client:
                 resp = client.get(f"{self.base_url}/telemetry")
                 resp.raise_for_status()
-            return TelemetrySnapshot.model_validate(resp.json())
+            payload = dict(resp.json())
+            payload.setdefault("telemetry_source", "COMPANION_LIVE")
+            return TelemetrySnapshot.model_validate(payload)
         except Exception:
             return TelemetrySnapshot(
                 dock_id=site.dock_id,
                 drone_id=site.drone_id,
                 state="PREFLIGHT",
+                telemetry_source="COMPANION_LIVE",
                 dock_online=False,
                 battery_pct=0.0,
                 wind_kmh=0.0,
@@ -106,6 +112,9 @@ class HttpCompanionAdapter(DroneAdapter):
                 lon=site.dock_home.lon,
                 heading_deg=0.0,
                 gps_sats=0,
+                gps_fix_type=0,
+                hdop=9.9,
+                vdop=9.9,
                 link_quality_pct=0.0,
                 estop_active=self._estop_active,
             )
@@ -125,7 +134,9 @@ class HttpCompanionAdapter(DroneAdapter):
         with httpx.Client(timeout=10.0) as client:
             resp = client.post(f"{self.base_url}/mission", content=raw, headers=headers)
             resp.raise_for_status()
-        snap = TelemetrySnapshot.model_validate(resp.json())
+        snap_data = dict(resp.json())
+        snap_data.setdefault("telemetry_source", "COMPANION_LIVE")
+        snap = TelemetrySnapshot.model_validate(snap_data)
         if on_tick:
             on_tick(snap)
         return snap, [preflight, snap]
@@ -150,7 +161,9 @@ class HttpCompanionAdapter(DroneAdapter):
         with httpx.Client(timeout=6.0) as client:
             resp = client.post(f"{self.base_url}/reposition", content=raw, headers=headers)
             resp.raise_for_status()
-        snap = TelemetrySnapshot.model_validate(resp.json())
+        snap_data = dict(resp.json())
+        snap_data.setdefault("telemetry_source", "COMPANION_LIVE")
+        snap = TelemetrySnapshot.model_validate(snap_data)
         if on_tick:
             on_tick(snap)
         return snap
@@ -162,16 +175,19 @@ class HttpCompanionAdapter(DroneAdapter):
         site: SiteProfile,
         on_tick: TickCallback | None = None,
     ) -> list[TelemetrySnapshot]:
-        if self.base_url:
-            try:
-                raw, headers = self._signed_request({})
-                with httpx.Client(timeout=5.0) as client:
-                    client.post(f"{self.base_url}/rth", content=raw, headers=headers)
-            except Exception:
-                pass
-        snap = current.model_copy(
-            update={"state": "RTH", "lat": site.dock_home.lat, "lon": site.dock_home.lon, "timestamp": utc_now_iso()}
-        )
+        del current, plan, site
+        if not self.base_url:
+            raise AdapterError("Companion URL not configured; cannot verify physical RTH")
+        raw, headers = self._signed_request({})
+        try:
+            with httpx.Client(timeout=10.0) as client:
+                resp = client.post(f"{self.base_url}/rth", content=raw, headers=headers)
+                resp.raise_for_status()
+        except Exception as exc:
+            raise AdapterError(f"Companion RTH command failed: {exc}") from exc
+        snap_data = dict(resp.json())
+        snap_data.setdefault("telemetry_source", "COMPANION_LIVE")
+        snap = TelemetrySnapshot.model_validate(snap_data)
         if on_tick:
             on_tick(snap)
         return [snap]

@@ -17,7 +17,6 @@ from websockets.sync.server import serve
 
 from drone_ops.adapters.http_companion import HttpCompanionAdapter
 from drone_ops.adapters.mavlink_adapter import (
-    MAV_CMD_DO_MOUNT_CONTROL,
     MAV_CMD_DO_REPOSITION,
     MavlinkAdapter,
     pack_mavlink_v2,
@@ -164,21 +163,27 @@ def test_mavlink_strict_mission_handshake_wind_cov_and_reposition() -> None:
     adapter = MavlinkAdapter(
         uri=f"udp:127.0.0.1:{port}",
         start_listener=True,
-        handshake_timeout_s=1.2,
-        initial_request_wait_s=0.6,
+        handshake_timeout_s=1.5,
+        initial_request_wait_s=0.8,
+        command_ack_timeout_s=1.5,
+        flight_timeout_s=3.0,
+        reposition_timeout_s=2.0,
     )
     peer = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    peer.settimeout(0.3)
+    peer.settimeout(0.2)
 
     stop_peer = threading.Event()
     rx_commands: list[int] = []
+    rx_cmd_ints: list[tuple[int, int, int, float]] = []
+    rx_msgids: list[int] = []
     mission_items_rx: list[int] = []
+    fence_items_rx: list[int] = []
 
     def _peer_loop() -> None:
         # Send HEARTBEAT, SYS_STATUS, GPS_RAW_INT, WIND_COV (wx=3.0, wy=4.0 -> 5 m/s = 18.0 km/h)
         hb = pack_mavlink_v2(0, struct.pack("<IBBBBB", 0, 2, 12, 0x00, 4, 3), seq=1, sysid=1, compid=1)
         sys_p = pack_mavlink_v2(
-            1, struct.pack("<IIIHHhHHHHHHb", 0, 0, 0, 0, 24300, 1000, 0, 0, 0, 0, 0, 0, 92), seq=2, sysid=1, compid=1
+            1, struct.pack("<IIIHHhHHHHHHb", 0x1F, 0x1F, 0x1F, 0, 24300, 1000, 0, 0, 0, 0, 0, 0, 92), seq=2, sysid=1, compid=1
         )
         gps_p = pack_mavlink_v2(
             24, struct.pack("<QiiiHHHHBB", 0, 518830000, 43540000, 15000, 80, 110, 0, 0, 3, 19), seq=3, sysid=1, compid=1
@@ -189,6 +194,8 @@ def test_mavlink_strict_mission_handshake_wind_cov_and_reposition() -> None:
         peer.sendto(hb + sys_p + gps_p + wind_p, ("127.0.0.1", port))
 
         expected_count = 0
+        expected_mtype = 0
+        mission_total = 0
         next_req = 0
         seq_tx = 5
         while not stop_peer.is_set():
@@ -199,30 +206,70 @@ def test_mavlink_strict_mission_handshake_wind_cov_and_reposition() -> None:
             except OSError:
                 break
             for frame in parse_mavlink_v2(data):
-                if frame.msgid == 44:  # MISSION_COUNT
+                rx_msgids.append(frame.msgid)
+                if frame.msgid == 45:  # MISSION_CLEAR_ALL
+                    mtype = frame.payload[2] if len(frame.payload) > 2 else 0
+                    peer.sendto(pack_mavlink_v2(47, struct.pack("<BBBB", 255, 190, 0, mtype), seq=seq_tx, sysid=1, compid=1), ("127.0.0.1", port))
+                    seq_tx += 1
+                elif frame.msgid == 44:  # MISSION_COUNT
                     expected_count = struct.unpack_from("<H", frame.payload, 0)[0]
+                    expected_mtype = frame.payload[4] if len(frame.payload) > 4 else 0
+                    if expected_mtype == 0:
+                        mission_total = expected_count
                     next_req = 0
-                    req = pack_mavlink_v2(51, struct.pack("<HBB", next_req, 255, 190), seq=seq_tx, sysid=1, compid=1)
+                    req = pack_mavlink_v2(51, struct.pack("<HBBB", next_req, 255, 190, expected_mtype), seq=seq_tx, sysid=1, compid=1)
                     seq_tx += 1
                     peer.sendto(req, ("127.0.0.1", port))
                 elif frame.msgid == 73:  # MISSION_ITEM_INT
                     wp_seq = struct.unpack_from("<H", frame.payload, 28)[0]
-                    mission_items_rx.append(wp_seq)
+                    item_mtype = frame.payload[37] if len(frame.payload) > 37 else 0
+                    if item_mtype == 1:
+                        fence_items_rx.append(wp_seq)
+                    else:
+                        mission_items_rx.append(wp_seq)
                     next_req = wp_seq + 1
                     if next_req < expected_count:
-                        req = pack_mavlink_v2(51, struct.pack("<HBB", next_req, 255, 190), seq=seq_tx, sysid=1, compid=1)
+                        req = pack_mavlink_v2(51, struct.pack("<HBBB", next_req, 255, 190, expected_mtype), seq=seq_tx, sysid=1, compid=1)
                         seq_tx += 1
                         peer.sendto(req, ("127.0.0.1", port))
                     else:
-                        ack = pack_mavlink_v2(47, struct.pack("<BBB", 255, 190, 0), seq=seq_tx, sysid=1, compid=1)
+                        ack = pack_mavlink_v2(47, struct.pack("<BBBB", 255, 190, 0, expected_mtype), seq=seq_tx, sysid=1, compid=1)
                         seq_tx += 1
                         peer.sendto(ack, ("127.0.0.1", port))
+                elif frame.msgid == 75:  # COMMAND_INT
+                    x_i, y_i, z_f, cmd = struct.unpack_from("<iifH", frame.payload, 16)
+                    rx_cmd_ints.append((cmd, x_i, y_i, z_f))
+                    cack = pack_mavlink_v2(77, struct.pack("<HB", cmd, 0), seq=seq_tx, sysid=1, compid=1)
+                    seq_tx += 1
+                    peer.sendto(cack, ("127.0.0.1", port))
+                    if cmd == MAV_CMD_DO_REPOSITION:
+                        pos_p = pack_mavlink_v2(
+                            33,
+                            struct.pack("<IiiiihhhH", 900, x_i, y_i, int(z_f * 1000), int(z_f * 1000), 0, 0, 0, 9000),
+                            seq=seq_tx,
+                            sysid=1,
+                            compid=1,
+                        )
+                        seq_tx += 1
+                        peer.sendto(pos_p, ("127.0.0.1", port))
                 elif frame.msgid == 76:  # COMMAND_LONG
                     cmd = struct.unpack_from("<H", frame.payload, 28)[0]
                     rx_commands.append(cmd)
                     cack = pack_mavlink_v2(77, struct.pack("<HB", cmd, 0), seq=seq_tx, sysid=1, compid=1)
                     seq_tx += 1
                     peer.sendto(cack, ("127.0.0.1", port))
+                    if cmd == 300:  # MAV_CMD_MISSION_START -> stream live arrival
+                        pos_p = pack_mavlink_v2(
+                            33,
+                            struct.pack("<IiiiihhhH", 700, 518848000, 43568000, 32000, 32000, 0, 0, 0, 4500),
+                            seq=seq_tx,
+                            sysid=1,
+                            compid=1,
+                        )
+                        seq_tx += 1
+                        reached = pack_mavlink_v2(46, struct.pack("<H", max(0, mission_total - 1)), seq=seq_tx, sysid=1, compid=1)
+                        seq_tx += 1
+                        peer.sendto(pos_p + reached, ("127.0.0.1", port))
 
     t = threading.Thread(target=_peer_loop, daemon=True)
     t.start()
@@ -246,15 +293,18 @@ def test_mavlink_strict_mission_handshake_wind_cov_and_reposition() -> None:
             site.dock_home, GeoPoint(lat=51.8848, lon=4.3568), 32.0, site.perimeter, site.no_fly_zones
         )
         tel, _ = adapter.execute_flight(site, alarm, plan, preflight)
-        adapter.execute_reposition(tel, 35.0, -70.0, "thermal", site.airframe)
-        time.sleep(0.15)
+        repo_tel = adapter.execute_reposition(tel, 35.0, -70.0, "thermal", site.airframe)
+        time.sleep(0.1)
 
         final_st = adapter.get_status()
         assert final_st["handshake_mode"] == "mission_protocol_ack"
         assert final_st["last_mission_ack"] == 0
+        assert final_st["last_fence_upload"]["accepted"] is True
         assert len(mission_items_rx) == len(plan.waypoints)
-        assert MAV_CMD_DO_REPOSITION in rx_commands
-        assert MAV_CMD_DO_MOUNT_CONTROL in rx_commands
+        assert len(fence_items_rx) == 4
+        assert any(cmd == MAV_CMD_DO_REPOSITION and abs(z - 35.0) < 0.1 for cmd, _, _, z in rx_cmd_ints)
+        assert 287 in rx_msgids  # GIMBAL_MANAGER_SET_PITCHYAW
+        assert abs(repo_tel.altitude_m - 35.0) < 0.1
     finally:
         stop_peer.set()
         peer.close()
@@ -265,33 +315,28 @@ def test_ros2_rosbridge_adapter_and_nav_path_exporter(tmp_path: Path) -> None:
     received: list[dict] = []
 
     def handler(ws) -> None:
-        ws.send(
-            json.dumps(
-                {
-                    "op": "publish",
-                    "topic": "/mavros/state",
-                    "msg": {"armed": True, "mode": "OFFBOARD"},
-                }
-            )
-        )
+        ws.send(json.dumps({"op": "publish", "topic": "/mavros/state", "msg": {"armed": True, "mode": "OFFBOARD"}}))
         ws.send(
             json.dumps(
                 {
                     "op": "publish",
                     "topic": "/mavros/global_position/global",
-                    "msg": {"latitude": 51.883, "longitude": 4.354, "altitude": 15.0},
+                    "msg": {"latitude": 51.883, "longitude": 4.354, "altitude": 650.0},
                 }
             )
         )
+        ws.send(json.dumps({"op": "publish", "topic": "/mavros/global_position/rel_alt", "msg": {"data": 0.0}}))
+        ws.send(json.dumps({"op": "publish", "topic": "/mavros/global_position/raw/satellites", "msg": {"data": 17}}))
         ws.send(
             json.dumps(
                 {
                     "op": "publish",
-                    "topic": "/mavros/battery",
-                    "msg": {"voltage": 24.4, "percentage": 0.89},
+                    "topic": "/mavros/global_position/raw/fix",
+                    "msg": {"status": {"status": 0}, "position_covariance": [1.8, 0, 0, 0, 1.8, 0, 0, 0, 3.2]},
                 }
             )
         )
+        ws.send(json.dumps({"op": "publish", "topic": "/mavros/battery", "msg": {"voltage": 24.4, "percentage": 0.89}}))
         ws.send(
             json.dumps(
                 {
@@ -302,18 +347,46 @@ def test_ros2_rosbridge_adapter_and_nav_path_exporter(tmp_path: Path) -> None:
             )
         )
         for raw in ws:
-            received.append(json.loads(raw))
+            pkt = json.loads(raw)
+            received.append(pkt)
+            if pkt.get("op") == "call_service" and pkt.get("service") == "/drone_ops/start_mission":
+                ws.send(
+                    json.dumps(
+                        {
+                            "op": "service_response",
+                            "id": pkt.get("id"),
+                            "service": "/drone_ops/start_mission",
+                            "result": True,
+                            "values": {"success": True, "message": "Mission started"},
+                        }
+                    )
+                )
+                ws.send(
+                    json.dumps(
+                        {
+                            "op": "publish",
+                            "topic": "/mavros/global_position/global",
+                            "msg": {"latitude": 51.8842, "longitude": 4.3522, "altitude": 680.0},
+                        }
+                    )
+                )
+                ws.send(json.dumps({"op": "publish", "topic": "/mavros/global_position/rel_alt", "msg": {"data": 30.0}}))
 
     server = serve(handler, "127.0.0.1", 0)
     port = server.socket.getsockname()[1]
     srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
     srv_thread.start()
 
-    adapter = Ros2BridgeAdapter(bridge_url=f"ws://127.0.0.1:{port}", start_client=True)
+    adapter = Ros2BridgeAdapter(
+        bridge_url=f"ws://127.0.0.1:{port}",
+        start_client=True,
+        service_timeout_s=2.0,
+        flight_timeout_s=3.0,
+    )
     try:
         for _ in range(40):
             st = adapter.get_status()
-            if st["connected"] and st["msgs_rx"] >= 4:
+            if st["connected"] and st["msgs_rx"] >= 7:
                 break
             time.sleep(0.05)
 
@@ -321,17 +394,21 @@ def test_ros2_rosbridge_adapter_and_nav_path_exporter(tmp_path: Path) -> None:
         assert st["connected"] is True
         assert st["battery_pct"] == 89.0
         assert st["armed"] is True
+        assert st["gps_sats"] == 17
+        assert st["altitude_datum"] == "AGL_RELATIVE"
 
         site = build_default_sites()[0]
         alarm = AlarmWebhook(zone_id="south_jetty", lat=51.8842, lon=4.3522, rule="Inspect jetty")
         preflight = adapter.read_preflight_telemetry(site, alarm)
         assert preflight.dock_online is True
         assert preflight.groundspeed_mps == 5.0
+        assert preflight.altitude_datum == "AGL_RELATIVE"
 
         plan = plan_collision_free_route(
             site.dock_home, GeoPoint(lat=51.8842, lon=4.3522), 30.0, site.perimeter, site.no_fly_zones
         )
-        adapter.execute_flight(site, alarm, plan, preflight)
+        arrived, _ = adapter.execute_flight(site, alarm, plan, preflight)
+        assert abs(arrived.altitude_m - 30.0) < 0.2
         adapter.emergency_stop()
         time.sleep(0.1)
 

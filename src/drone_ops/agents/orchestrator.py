@@ -99,9 +99,11 @@ class MissionOrchestrator:
             drone_adapter=self.settings.drone_adapter if self.settings.drone_adapter in ("digital_twin", "mavlink", "ros2_bridge", "http_companion") else "digital_twin",  # type: ignore[arg-type]
             autonomy_mode=self.settings.autonomy_mode if self.settings.autonomy_mode in ("AUTONOMOUS", "SUPERVISED", "MANUAL_STANDBY") else "AUTONOMOUS",  # type: ignore[arg-type]
             mavlink_uri=self.settings.mavlink_uri,
+            mavlink_signing_secret=self.settings.mavlink_signing_secret,
             ros2_bridge_url=self.settings.ros2_bridge_url,
             companion_url=self.settings.companion_url,
             camera_snapshot_url=self.settings.camera_snapshot_url,
+            live_video_url=self.settings.live_video_url,
             estop_active=False,
         )
         self.store.save_fleet_config(cfg)
@@ -109,7 +111,11 @@ class MissionOrchestrator:
 
     def _build_adapter(self, cfg: FleetConfig) -> DroneAdapter:
         if cfg.drone_adapter == "mavlink":
-            return MavlinkAdapter(uri=cfg.mavlink_uri, start_listener=True)
+            return MavlinkAdapter(
+                uri=cfg.mavlink_uri,
+                signing_secret=cfg.mavlink_signing_secret,
+                start_listener=True,
+            )
         if cfg.drone_adapter == "ros2_bridge":
             return Ros2BridgeAdapter(bridge_url=cfg.ros2_bridge_url, start_client=True)
         if cfg.drone_adapter == "http_companion":
@@ -141,6 +147,7 @@ class MissionOrchestrator:
         adapter_changed = (
             old.drone_adapter != new_cfg.drone_adapter
             or old.mavlink_uri != new_cfg.mavlink_uri
+            or old.mavlink_signing_secret != new_cfg.mavlink_signing_secret
             or old.ros2_bridge_url != new_cfg.ros2_bridge_url
             or old.companion_url != new_cfg.companion_url
         )
@@ -148,6 +155,8 @@ class MissionOrchestrator:
             if isinstance(self._adapter, (MavlinkAdapter, Ros2BridgeAdapter)):
                 self._adapter.close()
             self._adapter = self._build_adapter(new_cfg)
+        self.settings.camera_snapshot_url = new_cfg.camera_snapshot_url
+        self.settings.live_video_url = new_cfg.live_video_url
         self._fleet_config = new_cfg
         self.store.save_fleet_config(new_cfg)
         self.store.log_audit_event(
@@ -494,13 +503,16 @@ class MissionOrchestrator:
                 camera_mode=camera_mode,
                 quality=quality,
                 frame_name=f"/uploads/{safe_name}",
+                frame_source="operator_upload",
             )
             state.final_verdict = "PERCEPTION_HOLD"
             state.summary = quality.hold_reason or "Perception hold triggered."
         else:
             with rec.span("perception_agent", "vlm_inspect_frame", {"frame": safe_name}) as span:
                 vision, _ = inspect_aerial_frame(saved_path, rule, quality, self.settings, camera_mode)
-                vision = vision.model_copy(update={"frame_name": f"/uploads/{safe_name}"})
+                vision = vision.model_copy(
+                    update={"frame_name": f"/uploads/{safe_name}", "frame_source": "operator_upload"}
+                )
                 state.vision = vision
                 span["outputs"] = {"provider": vision.provider, "detected": vision.detected, "label": vision.label}
 

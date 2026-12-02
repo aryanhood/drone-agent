@@ -1,14 +1,17 @@
-"""Camera ingestion manager: local frames, HTTP/ONVIF snapshot grab, and EXIF GPS extraction."""
+"""Camera ingestion manager: fail-closed live HTTP/RTSP capture, simulator frames & EXIF GPS."""
 
 from __future__ import annotations
 
 import io
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any, Literal
 
 import httpx
 from PIL import ExifTags, Image
 
+from drone_ops.adapters.base import AdapterError
 from drone_ops.config import Settings
 from drone_ops.models import AlarmWebhook, SiteProfile
 from drone_ops.simulator.assets import ensure_sample_frames
@@ -59,10 +62,44 @@ def extract_exif_gps(image_bytes: bytes) -> tuple[float | None, float | None, fl
 
 
 class CameraManager:
-    """Resolves aerial frames from HTTP snapshots, site scenario frames, or thermal companion frames."""
+    """Resolves aerial frames from HTTP snapshots, RTSP streams, or simulator scenario frames."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self.last_frame_source: Literal["simulator", "live_http", "live_rtsp"] = "simulator"
+
+    def _capture_http(self, url: str, out_path: Path) -> Path:
+        try:
+            with httpx.Client(timeout=4.0) as client:
+                resp = client.get(url)
+                resp.raise_for_status()
+            with Image.open(io.BytesIO(resp.content)) as img:
+                img.verify()
+        except Exception as exc:
+            raise AdapterError(f"Live HTTP camera snapshot failed ({url}): {exc}") from exc
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(resp.content)
+        self.last_frame_source = "live_http"
+        return out_path
+
+    def _capture_rtsp(self, url: str, out_path: Path) -> Path:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise AdapterError("ffmpeg is required to capture frames from rtsp:// live camera streams")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            proc = subprocess.run(
+                [ffmpeg, "-y", "-rtsp_transport", "tcp", "-i", url, "-frames:v", "1", str(out_path)],
+                capture_output=True,
+                timeout=6.0,
+                check=False,
+            )
+        except Exception as exc:
+            raise AdapterError(f"Live RTSP camera capture failed ({url}): {exc}") from exc
+        if proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+            raise AdapterError(f"Live RTSP stream returned no frame ({url})")
+        self.last_frame_source = "live_rtsp"
+        return out_path
 
     def capture_frame(
         self,
@@ -71,22 +108,26 @@ class CameraManager:
         camera_mode: Literal["eo", "thermal"] = "eo",
         snapshot_url: str | None = None,
         is_recovery: bool = False,
+        live_hardware: bool = False,
     ) -> Path:
-        frames = ensure_sample_frames(self.settings.frames_dir)
-        url = (snapshot_url or self.settings.camera_snapshot_url or "").strip()
-        if url and url.startswith(("http://", "https://")):
-            try:
-                with httpx.Client(timeout=4.0) as client:
-                    resp = client.get(url)
-                    resp.raise_for_status()
-                out_path = self.settings.uploads_dir / f"live_{alarm.alarm_id}_{camera_mode}.jpg"
-                out_path.parent.mkdir(parents=True, exist_ok=True)
-                out_path.write_bytes(resp.content)
-                return out_path
-            except Exception:
-                pass
+        url = (snapshot_url or self.settings.camera_snapshot_url or self.settings.live_video_url or "").strip()
+        suffix = "rec" if is_recovery else "init"
+        out_path = self.settings.uploads_dir / f"live_{alarm.alarm_id}_{camera_mode}_{suffix}.jpg"
 
+        if url.startswith(("http://", "https://")):
+            return self._capture_http(url, out_path)
+        if url.startswith(("rtsp://", "rtsps://")):
+            return self._capture_rtsp(url, out_path)
+
+        if live_hardware:
+            raise AdapterError(
+                "Live hardware adapter active without CAMERA_SNAPSHOT_URL or LIVE_VIDEO_URL; "
+                "refusing to substitute synthetic simulator frames."
+            )
+
+        frames = ensure_sample_frames(self.settings.frames_dir)
         defaults = resolve_scenario_defaults(site, alarm)
+        self.last_frame_source = "simulator"
         if is_recovery and defaults.get("recovery_frame_name"):
             rec_name = str(defaults["recovery_frame_name"])
             if rec_name in frames:

@@ -89,6 +89,12 @@ export function TopBar({
         </div>
 
         <div className="topbar-right">
+          <span
+            className={`badge ${fleetConfig.drone_adapter === "digital_twin" ? "badge-info" : "badge-hold"}`}
+            title="Distinguishes built-in physics simulator from live aircraft hardware links"
+          >
+            {fleetConfig.drone_adapter === "digital_twin" ? "SIMULATOR" : "LIVE HARDWARE"}
+          </span>
           <select
             className="select-pill"
             style={{ maxWidth: 168 }}

@@ -14,17 +14,21 @@ export function HardwareView({ fleetStatus, vmsEvents, systemFsm, onSaveConfig }
     fleetStatus.config.drone_adapter
   );
   const [mavUri, setMavUri] = useState(fleetStatus.config.mavlink_uri);
+  const [mavSecret, setMavSecret] = useState(fleetStatus.config.mavlink_signing_secret || "");
   const [ros2Url, setRos2Url] = useState(fleetStatus.config.ros2_bridge_url || "ws://127.0.0.1:9090");
   const [compUrl, setCompUrl] = useState(fleetStatus.config.companion_url);
   const [camUrl, setCamUrl] = useState(fleetStatus.config.camera_snapshot_url);
+  const [liveVidUrl, setLiveVidUrl] = useState(fleetStatus.config.live_video_url || "");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setAdapter(fleetStatus.config.drone_adapter);
     setMavUri(fleetStatus.config.mavlink_uri);
+    setMavSecret(fleetStatus.config.mavlink_signing_secret || "");
     setRos2Url(fleetStatus.config.ros2_bridge_url || "ws://127.0.0.1:9090");
     setCompUrl(fleetStatus.config.companion_url);
     setCamUrl(fleetStatus.config.camera_snapshot_url);
+    setLiveVidUrl(fleetStatus.config.live_video_url || "");
   }, [fleetStatus.config]);
 
   return (
@@ -47,16 +51,31 @@ export function HardwareView({ fleetStatus, vmsEvents, systemFsm, onSaveConfig }
                 onChange={(e) => setAdapter(e.target.value as FleetConfig["drone_adapter"])}
               >
                 <option value="digital_twin">Digital Twin Simulator (Built-in Physics)</option>
-                <option value="mavlink">MAVLink v2 UDP (PX4 / ArduPilot / SITL)</option>
+                <option value="mavlink">MAVLink v2 (UDP / TCP / Serial — PX4 / ArduPilot)</option>
                 <option value="ros2_bridge">ROS 2 Bridge (rosbridge WebSocket + MAVROS2)</option>
                 <option value="http_companion">HTTP Companion Bridge (HMAC-Signed Edge Gateway)</option>
               </select>
             </div>
             <div className="row-2">
               <div className="field">
-                <label>MAVLink v2 UDP Address</label>
-                <input value={mavUri} onChange={(e) => setMavUri(e.target.value)} />
+                <label>MAVLink v2 Transport URI (udp: / tcp: / serial:)</label>
+                <input
+                  placeholder="udp:0.0.0.0:14540 | tcp:127.0.0.1:5760 | serial:COM3:115200"
+                  value={mavUri}
+                  onChange={(e) => setMavUri(e.target.value)}
+                />
               </div>
+              <div className="field">
+                <label>MAVLink v2 SHA-256 Signing Secret (Optional)</label>
+                <input
+                  type="password"
+                  placeholder="Shared secret for RF packet signing"
+                  value={mavSecret}
+                  onChange={(e) => setMavSecret(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="row-2">
               <div className="field">
                 <label>ROS 2 Bridge WebSocket URL</label>
                 <input
@@ -65,8 +84,6 @@ export function HardwareView({ fleetStatus, vmsEvents, systemFsm, onSaveConfig }
                   onChange={(e) => setRos2Url(e.target.value)}
                 />
               </div>
-            </div>
-            <div className="row-2">
               <div className="field">
                 <label>HTTP Companion Bridge URL</label>
                 <input
@@ -75,12 +92,22 @@ export function HardwareView({ fleetStatus, vmsEvents, systemFsm, onSaveConfig }
                   onChange={(e) => setCompUrl(e.target.value)}
                 />
               </div>
+            </div>
+            <div className="row-2">
               <div className="field">
-                <label>Live Camera Snapshot URL</label>
+                <label>Live Camera Snapshot URL (http:// or rtsp://)</label>
                 <input
                   placeholder="http://192.168.1.51/snapshot.jpg"
                   value={camUrl}
                   onChange={(e) => setCamUrl(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label>Live Video Stream URL (MJPEG / WebRTC HTTP)</label>
+                <input
+                  placeholder="http://192.168.1.51:8889/cam"
+                  value={liveVidUrl}
+                  onChange={(e) => setLiveVidUrl(e.target.value)}
                 />
               </div>
             </div>
@@ -95,9 +122,11 @@ export function HardwareView({ fleetStatus, vmsEvents, systemFsm, onSaveConfig }
                     ...fleetStatus.config,
                     drone_adapter: adapter,
                     mavlink_uri: mavUri,
+                    mavlink_signing_secret: mavSecret,
                     ros2_bridge_url: ros2Url,
                     companion_url: compUrl,
                     camera_snapshot_url: camUrl,
+                    live_video_url: liveVidUrl,
                   });
                 } finally {
                   setSaving(false);
@@ -106,6 +135,20 @@ export function HardwareView({ fleetStatus, vmsEvents, systemFsm, onSaveConfig }
             >
               {saving ? "Applying..." : "Save Connection Settings"}
             </button>
+
+            <div
+              className="card"
+              style={{
+                marginTop: 14,
+                borderColor: "var(--coral)",
+                background: "var(--warning-soft, rgba(245, 158, 11, 0.08))",
+                fontSize: 12.5,
+              }}
+            >
+              <strong>Hardware Safety Notice:</strong> Software C2 E-STOP triggers <code>MAV_CMD_NAV_RETURN_TO_LAUNCH</code> over
+              the telemetry link. Real outdoor BVLOS flights still require an independent RF Flight Termination System (FTS),
+              RTK base + visual dock precision landing, physical dock canopy/charger interlocks, and onboard Sense-and-Avoid.
+            </div>
 
             <details style={{ marginTop: 14 }}>
               <summary style={{ cursor: "pointer", fontSize: 13, color: "var(--subtext)" }}>

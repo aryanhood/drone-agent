@@ -5,10 +5,21 @@ import type { MissionRecord, TelemetrySnapshot } from "../types";
 interface MissionInspectorProps {
   mission: MissionRecord | null;
   liveTelemetry: TelemetrySnapshot | null;
+  liveVideoUrl?: string;
   onApprove: (missionId: string) => void;
   onReject: (missionId: string) => void;
   onPinMemory: (missionId: string, note: string, ttlHours: number | null) => Promise<void>;
 }
+
+const GPS_FIX_LABELS: Record<number, string> = {
+  0: "No GPS",
+  1: "No Fix",
+  2: "2D Fix",
+  3: "3D Fix",
+  4: "DGPS",
+  5: "RTK Float",
+  6: "RTK Fixed",
+};
 
 export function humanVerdictLabel(verdict: string): string {
   switch (verdict) {
@@ -45,12 +56,14 @@ export function badgeClass(verdict: string): string {
 export function MissionInspector({
   mission,
   liveTelemetry,
+  liveVideoUrl,
   onApprove,
   onReject,
   onPinMemory,
 }: MissionInspectorProps) {
   const [subTab, setSubTab] = useState<"overview" | "safety" | "trace" | "exports">("overview");
   const [showInitialFrame, setShowInitialFrame] = useState(false);
+  const [showLiveStream, setShowLiveStream] = useState(false);
   const [fbNote, setFbNote] = useState("");
   const [ttlHours, setTtlHours] = useState<string>("");
   const [pinning, setPinning] = useState(false);
@@ -233,6 +246,46 @@ export function MissionInspector({
               </div>
             </div>
 
+            <div className="telemetry-grid" style={{ marginTop: 10 }}>
+              <div className="metric-cell">
+                <div className="metric-k">GNSS Navigation</div>
+                <div className="metric-v">
+                  {GPS_FIX_LABELS[tel.gps_fix_type ?? 3] ?? `Fix ${tel.gps_fix_type}`} · {tel.gps_sats} sats
+                </div>
+                <div className="metric-sub">
+                  HDOP {tel.hdop} · VDOP {tel.vdop ?? 1.2}
+                </div>
+              </div>
+              <div className="metric-cell">
+                <div className="metric-k">Inertial / EKF</div>
+                <div className="metric-v">
+                  {tel.ekf_healthy === false || tel.sensor_health_ok === false ? "FAULT" : "Healthy"}
+                </div>
+                <div className="metric-sub">
+                  Mag {(tel.ekf_mag_ratio ?? 0).toFixed(2)} · Vib {(tel.vibration_rms ?? 0).toFixed(1)} m/s²
+                </div>
+              </div>
+              <div className="metric-cell">
+                <div className="metric-k">Power / BMS</div>
+                <div className="metric-v">
+                  {tel.voltage_v} V{tel.min_cell_voltage_v != null ? ` · ${tel.min_cell_voltage_v.toFixed(2)}V/c` : ""}
+                </div>
+                <div className="metric-sub">
+                  {(tel.battery_current_a ?? 0).toFixed(1)} A
+                  {tel.battery_temp_c != null ? ` · ${tel.battery_temp_c.toFixed(1)}°C` : ""}
+                </div>
+              </div>
+              <div className="metric-cell">
+                <div className="metric-k">C2 Link &amp; Datum</div>
+                <div className="metric-v">
+                  {tel.link_quality_pct}%{tel.snr_db != null ? ` · ${tel.snr_db} dB` : ""}
+                </div>
+                <div className="metric-sub">
+                  {tel.telemetry_source ?? "SIMULATED"} · {tel.altitude_datum ?? "AGL_RELATIVE"}
+                </div>
+              </div>
+            </div>
+
             {mission.recovery_attempts.length > 0 && (
               <div className="recovery-box">
                 <div
@@ -262,12 +315,35 @@ export function MissionInspector({
               </div>
             )}
 
+            {liveVideoUrl && (
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12 }}>
+                <span className="mono" style={{ fontSize: 12, color: "var(--subtext)" }}>
+                  Live Video Stream Configured ({liveVideoUrl})
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setShowLiveStream((v) => !v)}
+                >
+                  {showLiveStream ? "Show Captured Snapshot" : "View Live Video Stream"}
+                </button>
+              </div>
+            )}
+
             <div className="frame-wrap" style={{ marginTop: 14 }}>
-              {frameSrc ? (
+              {showLiveStream && liveVideoUrl ? (
+                <>
+                  <img src={liveVideoUrl} alt="Live drone video stream" />
+                  <div className="frame-hud-chip">LIVE STREAM · {tel.camera_mode.toUpperCase()}</div>
+                </>
+              ) : frameSrc ? (
                 <>
                   <img src={frameSrc} alt="Aerial EO/Thermal inspection frame" />
                   <div className="frame-hud-chip">
-                    {activeVision?.camera_mode.toUpperCase()} · {activeVision?.quality.altitude_m}m · GSD{" "}
+                    {activeVision?.frame_source === "simulator"
+                      ? "SIMULATOR SNAPSHOT"
+                      : `SNAPSHOT (${activeVision?.frame_source ?? "captured"})`}{" "}
+                    · {activeVision?.camera_mode.toUpperCase()} · {activeVision?.quality.altitude_m}m · GSD{" "}
                     {activeVision?.quality.gsd_cm_px} cm/px
                   </div>
                   {activeVision?.bbox && activeVision.bbox.length === 4 && (

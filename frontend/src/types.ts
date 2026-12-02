@@ -35,7 +35,14 @@ export interface SafetyEnvelope {
   max_inspection_alt_m: number;
   max_gsd_cm_px: number;
   min_gps_sats: number;
+  min_gps_fix_type?: number;
   max_hdop: number;
+  max_vdop?: number;
+  max_ekf_variance?: number;
+  max_vibration_rms?: number;
+  min_cell_voltage_v?: number;
+  min_battery_temp_c?: number;
+  max_battery_temp_c?: number;
   min_link_quality_pct: number;
   min_visibility_score: number;
   max_glare_ratio: number;
@@ -110,9 +117,14 @@ export interface TelemetrySnapshot {
   dock_id: string;
   drone_id: string;
   state: string;
+  telemetry_source?: "SIMULATED" | "MAVLINK_LIVE" | "ROS2_LIVE" | "COMPANION_LIVE";
+  altitude_datum?: "AGL_RELATIVE" | "WGS84_AMSL";
   dock_online: boolean;
   battery_pct: number;
   voltage_v: number;
+  min_cell_voltage_v?: number | null;
+  battery_current_a?: number;
+  battery_temp_c?: number | null;
   wind_kmh: number;
   wind_gust_spread_kmh: number;
   altitude_m: number;
@@ -120,13 +132,28 @@ export interface TelemetrySnapshot {
   lat: number;
   lon: number;
   heading_deg: number;
+  roll_deg?: number;
+  pitch_deg?: number;
   gps_sats: number;
+  gps_fix_type?: number;
   hdop: number;
+  vdop?: number;
+  ekf_healthy?: boolean;
+  ekf_pos_horiz_ratio?: number;
+  ekf_mag_ratio?: number;
+  vibration_rms?: number;
+  accel_clipping?: number;
+  sensor_health_ok?: boolean;
   link_quality_pct: number;
+  rssi_dbm?: number | null;
+  noise_dbm?: number | null;
+  snr_db?: number | null;
+  rc_rssi_pct?: number | null;
   gimbal_pitch_deg: number;
   camera_mode: "eo" | "thermal";
   armed: boolean;
   estop_active: boolean;
+  landed_state?: string;
   timestamp: string;
 }
 
@@ -168,6 +195,7 @@ export interface VisionResult {
   camera_mode: "eo" | "thermal";
   quality: PerceptionQuality;
   frame_name: string;
+  frame_source?: "simulator" | "live_http" | "live_rtsp" | "operator_upload";
 }
 
 export interface MemoryEntry {
@@ -270,9 +298,11 @@ export interface FleetConfig {
   drone_adapter: "digital_twin" | "mavlink" | "ros2_bridge" | "http_companion";
   autonomy_mode: "AUTONOMOUS" | "SUPERVISED" | "MANUAL_STANDBY";
   mavlink_uri: string;
+  mavlink_signing_secret?: string;
   ros2_bridge_url: string;
   companion_url: string;
   camera_snapshot_url: string;
+  live_video_url?: string;
   estop_active: boolean;
   estop_reason: string | null;
 }

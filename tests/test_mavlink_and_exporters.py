@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import socket
 import struct
+import threading
 import time
 from pathlib import Path
 
@@ -54,20 +55,91 @@ def test_mavlink_live_udp_loopback_and_mission_tx() -> None:
     port = probe.getsockname()[1]
     probe.close()
 
-    adapter = MavlinkAdapter(uri=f"udp:127.0.0.1:{port}", start_listener=True)
+    adapter = MavlinkAdapter(
+        uri=f"udp:127.0.0.1:{port}",
+        start_listener=True,
+        handshake_timeout_s=1.5,
+        initial_request_wait_s=0.8,
+        command_ack_timeout_s=1.5,
+        flight_timeout_s=3.0,
+    )
     client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    client.settimeout(2.0)
-    try:
+    client.settimeout(0.2)
+    stop_evt = threading.Event()
+    received_ids: list[int] = []
+    mission_count_total = 0
+
+    def _autopilot_sim() -> None:
+        nonlocal mission_count_total
         hb = pack_mavlink_v2(0, struct.pack("<IBBBBB", 0, 2, 12, 0x00, 4, 3), seq=1, sysid=1, compid=1)
         sys_p = pack_mavlink_v2(
-            1, struct.pack("<IIIHHhHHHHHHb", 0, 0, 0, 0, 24200, 1000, 0, 0, 0, 0, 0, 0, 91), seq=2, sysid=1, compid=1
+            1, struct.pack("<IIIHHhHHHHHHb", 0x1F, 0x1F, 0x1F, 0, 24200, 1000, 0, 0, 0, 0, 0, 0, 91), seq=2, sysid=1, compid=1
         )
         gps_p = pack_mavlink_v2(
             24, struct.pack("<QiiiHHHHBB", 0, 518830000, 43540000, 15000, 90, 120, 0, 0, 3, 18), seq=3, sysid=1, compid=1
         )
         client.sendto(hb + sys_p + gps_p, ("127.0.0.1", port))
 
-        for _ in range(25):
+        seq_tx = 4
+        next_req = 0
+        expected_count = 0
+        expected_mtype = 0
+        while not stop_evt.is_set():
+            try:
+                data, _ = client.recvfrom(4096)
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            for f in parse_mavlink_v2(data):
+                received_ids.append(f.msgid)
+                if f.msgid == 45:  # MISSION_CLEAR_ALL
+                    mtype = f.payload[2] if len(f.payload) > 2 else 0
+                    client.sendto(pack_mavlink_v2(47, struct.pack("<BBBB", 255, 190, 0, mtype), seq=seq_tx, sysid=1, compid=1), ("127.0.0.1", port))
+                    seq_tx += 1
+                elif f.msgid == 44:  # MISSION_COUNT
+                    expected_count = struct.unpack_from("<H", f.payload, 0)[0]
+                    expected_mtype = f.payload[4] if len(f.payload) > 4 else 0
+                    if expected_mtype == 0:
+                        mission_count_total = expected_count
+                    next_req = 0
+                    client.sendto(pack_mavlink_v2(51, struct.pack("<HBBB", next_req, 255, 190, expected_mtype), seq=seq_tx, sysid=1, compid=1), ("127.0.0.1", port))
+                    seq_tx += 1
+                elif f.msgid == 73:  # MISSION_ITEM_INT
+                    wp_seq = struct.unpack_from("<H", f.payload, 28)[0]
+                    next_req = wp_seq + 1
+                    if next_req < expected_count:
+                        client.sendto(pack_mavlink_v2(51, struct.pack("<HBBB", next_req, 255, 190, expected_mtype), seq=seq_tx, sysid=1, compid=1), ("127.0.0.1", port))
+                    else:
+                        client.sendto(pack_mavlink_v2(47, struct.pack("<BBBB", 255, 190, 0, expected_mtype), seq=seq_tx, sysid=1, compid=1), ("127.0.0.1", port))
+                    seq_tx += 1
+                elif f.msgid == 76:  # COMMAND_LONG
+                    cmd = struct.unpack_from("<H", f.payload, 28)[0]
+                    client.sendto(pack_mavlink_v2(77, struct.pack("<HB", cmd, 0), seq=seq_tx, sysid=1, compid=1), ("127.0.0.1", port))
+                    seq_tx += 1
+                    if cmd == 300:  # MAV_CMD_MISSION_START -> stream arrived position + reached
+                        pos_p = pack_mavlink_v2(
+                            33,
+                            struct.pack("<IiiiihhhH", 500, 518842000, 43522000, 30000, 30000, 0, 0, 0, 9000),
+                            seq=seq_tx,
+                            sysid=1,
+                            compid=1,
+                        )
+                        seq_tx += 1
+                        reached = pack_mavlink_v2(
+                            46,
+                            struct.pack("<H", max(0, mission_count_total - 1)),
+                            seq=seq_tx,
+                            sysid=1,
+                            compid=1,
+                        )
+                        seq_tx += 1
+                        client.sendto(pos_p + reached, ("127.0.0.1", port))
+
+    t = threading.Thread(target=_autopilot_sim, daemon=True)
+    t.start()
+    try:
+        for _ in range(30):
             if adapter.get_status()["connected"]:
                 break
             time.sleep(0.05)
@@ -83,23 +155,18 @@ def test_mavlink_live_udp_loopback_and_mission_tx() -> None:
         plan = plan_collision_free_route(
             site.dock_home, GeoPoint(lat=51.8842, lon=4.3522), 30.0, site.perimeter, site.no_fly_zones
         )
-        adapter.execute_flight(site, alarm, plan, preflight)
+        arrived, _ = adapter.execute_flight(site, alarm, plan, preflight)
+        assert abs(arrived.altitude_m - 30.0) < 0.2
         adapter.emergency_stop()
+        time.sleep(0.1)
 
-        received_ids: list[int] = []
-        deadline = time.time() + 1.5
-        while time.time() < deadline and len(received_ids) < 5:
-            try:
-                data, _ = client.recvfrom(4096)
-                received_ids.extend(f.msgid for f in parse_mavlink_v2(data))
-            except TimeoutError:
-                break
-
-        # Should have emitted MISSION_COUNT (44), MISSION_ITEM_INT (73), and COMMAND_LONG (76)
+        # Should have emitted MISSION_COUNT (44), MISSION_CLEAR_ALL (45), MISSION_ITEM_INT (73), and COMMAND_LONG (76)
         assert 44 in received_ids
+        assert 45 in received_ids
         assert 73 in received_ids
         assert 76 in received_ids
     finally:
+        stop_evt.set()
         client.close()
         adapter.close()
 

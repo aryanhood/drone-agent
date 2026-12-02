@@ -328,6 +328,7 @@ export default function App() {
               <MissionInspector
                 mission={activeMission}
                 liveTelemetry={liveTelemetry}
+                liveVideoUrl={fleetStatus.config.live_video_url}
                 onApprove={async (id) => {
                   setBusy(true);
                   try {

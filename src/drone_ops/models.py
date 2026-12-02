@@ -64,7 +64,14 @@ class SafetyEnvelope(BaseModel):
     max_inspection_alt_m: float = Field(default=60.0, ge=10.0)
     max_gsd_cm_px: float = Field(default=3.5, gt=0.1)
     min_gps_sats: int = Field(default=8, ge=0)
+    min_gps_fix_type: int = Field(default=3, ge=0, le=6)
     max_hdop: float = Field(default=2.2, gt=0.1)
+    max_vdop: float = Field(default=3.0, gt=0.1)
+    max_ekf_variance: float = Field(default=0.8, gt=0.05)
+    max_vibration_rms: float = Field(default=30.0, gt=1.0)
+    min_cell_voltage_v: float = Field(default=3.50, ge=3.0, le=4.2)
+    min_battery_temp_c: float = Field(default=0.0, ge=-30.0, le=40.0)
+    max_battery_temp_c: float = Field(default=55.0, ge=20.0, le=85.0)
     min_link_quality_pct: float = Field(default=40.0, ge=0.0, le=100.0)
     min_visibility_score: float = Field(default=0.45, ge=0.0, le=1.0)
     max_glare_ratio: float = Field(default=0.28, ge=0.0, le=1.0)
@@ -169,7 +176,14 @@ class AlarmWebhook(BaseModel):
     altitude_m_override: float | None = Field(default=None, ge=5.0, le=250.0)
     dock_online_override: bool | None = None
     gps_sats_override: int | None = Field(default=None, ge=0, le=40)
+    gps_fix_type_override: int | None = Field(default=None, ge=0, le=6)
     hdop_override: float | None = Field(default=None, ge=0.1, le=50.0)
+    vdop_override: float | None = Field(default=None, ge=0.1, le=50.0)
+    ekf_healthy_override: bool | None = None
+    ekf_mag_ratio_override: float | None = Field(default=None, ge=0.0, le=10.0)
+    vibration_rms_override: float | None = Field(default=None, ge=0.0, le=200.0)
+    min_cell_voltage_override: float | None = Field(default=None, ge=2.5, le=4.35)
+    battery_temp_c_override: float | None = Field(default=None, ge=-40.0, le=100.0)
     link_quality_override: float | None = Field(default=None, ge=0.0, le=100.0)
     has_thermal_override: bool | None = None
 
@@ -192,9 +206,14 @@ class TelemetrySnapshot(BaseModel):
         "ABORTED",
         "ESTOP_HOLD",
     ]
+    telemetry_source: Literal["SIMULATED", "MAVLINK_LIVE", "ROS2_LIVE", "COMPANION_LIVE"] = "SIMULATED"
+    altitude_datum: Literal["AGL_RELATIVE", "WGS84_AMSL"] = "AGL_RELATIVE"
     dock_online: bool
     battery_pct: float
     voltage_v: float = 23.4
+    min_cell_voltage_v: float | None = None
+    battery_current_a: float = 0.0
+    battery_temp_c: float | None = None
     wind_kmh: float
     wind_gust_spread_kmh: float = 0.0
     altitude_m: float
@@ -202,13 +221,28 @@ class TelemetrySnapshot(BaseModel):
     lat: float
     lon: float
     heading_deg: float
+    roll_deg: float = 0.0
+    pitch_deg: float = 0.0
     gps_sats: int = 16
+    gps_fix_type: int = 3
     hdop: float = 0.9
+    vdop: float = 1.2
+    ekf_healthy: bool = True
+    ekf_pos_horiz_ratio: float = 0.0
+    ekf_mag_ratio: float = 0.0
+    vibration_rms: float = 0.0
+    accel_clipping: int = 0
+    sensor_health_ok: bool = True
     link_quality_pct: float = 96.0
+    rssi_dbm: float | None = None
+    noise_dbm: float | None = None
+    snr_db: float | None = None
+    rc_rssi_pct: float | None = None
     gimbal_pitch_deg: float = -45.0
     camera_mode: Literal["eo", "thermal"] = "eo"
     armed: bool = False
     estop_active: bool = False
+    landed_state: Literal["UNKNOWN", "ON_GROUND", "IN_AIR", "TAKEOFF", "LANDING"] = "ON_GROUND"
     timestamp: str = Field(default_factory=utc_now_iso)
 
 
@@ -268,6 +302,7 @@ class VisionResult(BaseModel):
     camera_mode: Literal["eo", "thermal"] = "eo"
     quality: PerceptionQuality
     frame_name: str
+    frame_source: Literal["simulator", "live_http", "live_rtsp", "operator_upload"] = "simulator"
 
 
 class MemoryEntry(BaseModel):
@@ -449,9 +484,11 @@ class FleetConfig(BaseModel):
     drone_adapter: Literal["digital_twin", "mavlink", "ros2_bridge", "http_companion"] = "digital_twin"
     autonomy_mode: Literal["AUTONOMOUS", "SUPERVISED", "MANUAL_STANDBY"] = "AUTONOMOUS"
     mavlink_uri: str = "udp:0.0.0.0:14540"
+    mavlink_signing_secret: str = ""
     ros2_bridge_url: str = "ws://127.0.0.1:9090"
     companion_url: str = ""
     camera_snapshot_url: str = ""
+    live_video_url: str = ""
     estop_active: bool = False
     estop_reason: str | None = None
 

@@ -487,4 +487,18 @@ def resolve_scenario_defaults(site: SiteProfile, alarm: AlarmWebhook) -> dict[st
     defaults["link_quality_pct"] = (
         alarm.link_quality_override if alarm.link_quality_override is not None else 96.0
     )
+    if alarm.gps_fix_type_override is not None:
+        defaults["gps_fix_type"] = alarm.gps_fix_type_override
+    if alarm.vdop_override is not None:
+        defaults["vdop"] = alarm.vdop_override
+    if alarm.ekf_healthy_override is not None:
+        defaults["ekf_healthy"] = alarm.ekf_healthy_override
+    if alarm.ekf_mag_ratio_override is not None:
+        defaults["ekf_mag_ratio"] = alarm.ekf_mag_ratio_override
+    if alarm.vibration_rms_override is not None:
+        defaults["vibration_rms"] = alarm.vibration_rms_override
+    if alarm.min_cell_voltage_override is not None:
+        defaults["min_cell_voltage_v"] = alarm.min_cell_voltage_override
+    if alarm.battery_temp_c_override is not None:
+        defaults["battery_temp_c"] = alarm.battery_temp_c_override
     return defaults

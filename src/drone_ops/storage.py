@@ -366,6 +366,27 @@ class OpsStore:
             ).fetchall()
         return [MissionRecord.model_validate_json(r["payload_json"]) for r in rows]
 
+    def list_mission_payloads_chronological(self) -> list[dict[str, Any]]:
+        """Return SQL column metadata paired with the exact raw JSON dict sealed at mission write time."""
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT mission_id, site_id, final_verdict, prev_audit_sha256, audit_sha256, payload_json
+                FROM missions ORDER BY seq ASC
+                """
+            ).fetchall()
+        return [
+            {
+                "mission_id": str(r["mission_id"]),
+                "site_id": str(r["site_id"]),
+                "final_verdict": str(r["final_verdict"]),
+                "prev_audit_sha256": str(r["prev_audit_sha256"]),
+                "audit_sha256": str(r["audit_sha256"]),
+                "payload": json.loads(r["payload_json"]),
+            }
+            for r in rows
+        ]
+
     def get_stats(self) -> dict[str, int]:
         with self._lock, closing(self._connect()) as conn:
             rows = conn.execute(

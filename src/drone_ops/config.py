@@ -34,10 +34,12 @@ class Settings:
     # Hardware Abstraction Layer & Autonomy
     drone_adapter: str = "digital_twin"  # digital_twin | mavlink | ros2_bridge | http_companion
     mavlink_uri: str = "udp:0.0.0.0:14540"
+    mavlink_signing_secret: str = ""
     ros2_bridge_url: str = "ws://127.0.0.1:9090"
     companion_url: str = ""
     companion_secret: str = ""
     camera_snapshot_url: str = ""
+    live_video_url: str = ""
     autonomy_mode: str = "AUTONOMOUS"  # AUTONOMOUS | SUPERVISED | MANUAL_STANDBY
     playback_tick_ms: int = 0
 
@@ -131,10 +133,12 @@ class Settings:
             vlm_model=os.getenv("VLM_MODEL", "qwen2.5-vl").strip(),
             drone_adapter=os.getenv("DRONE_ADAPTER", "digital_twin").strip().lower(),
             mavlink_uri=os.getenv("MAVLINK_URI", "udp:0.0.0.0:14540").strip(),
+            mavlink_signing_secret=os.getenv("MAVLINK_SIGNING_SECRET", "").strip(),
             ros2_bridge_url=os.getenv("ROS2_BRIDGE_URL", "ws://127.0.0.1:9090").strip(),
             companion_url=os.getenv("COMPANION_URL", "").strip().rstrip("/"),
             companion_secret=os.getenv("COMPANION_SECRET", "").strip(),
             camera_snapshot_url=os.getenv("CAMERA_SNAPSHOT_URL", "").strip(),
+            live_video_url=os.getenv("LIVE_VIDEO_URL", "").strip(),
             autonomy_mode=os.getenv("AUTONOMY_MODE", "AUTONOMOUS").strip().upper(),
             playback_tick_ms=int(os.getenv("PLAYBACK_TICK_MS", "0")),
             auth_enabled=os.getenv("AUTH_ENABLED", "false").strip().lower() in ("1", "true", "yes"),

@@ -95,20 +95,71 @@ def build_dispatch_agent(adapter_provider: Any):
 
         with rec.span("dispatch_agent", "evaluate_bvlos_safety_rules") as span:
             estop_hit = state.estop_active or preflight.estop_active
-            gnss_ok = preflight.gps_sats >= safety.min_gps_sats and preflight.hdop <= safety.max_hdop
+            datum_ok = preflight.altitude_datum == "AGL_RELATIVE"
+            gnss_fix_ok = preflight.gps_fix_type >= safety.min_gps_fix_type
+            gnss_ok = (
+                gnss_fix_ok
+                and preflight.gps_sats >= safety.min_gps_sats
+                and preflight.hdop <= safety.max_hdop
+                and preflight.vdop <= safety.max_vdop
+            )
+            ekf_ok = (
+                preflight.ekf_healthy
+                and preflight.sensor_health_ok
+                and preflight.ekf_pos_horiz_ratio <= safety.max_ekf_variance
+                and preflight.ekf_mag_ratio <= safety.max_ekf_variance
+            )
+            vib_ok = (
+                preflight.vibration_rms <= safety.max_vibration_rms
+                and preflight.accel_clipping == 0
+            )
+            cell_v_ok = (
+                preflight.min_cell_voltage_v is None
+                or preflight.min_cell_voltage_v >= safety.min_cell_voltage_v
+            )
+            bat_temp_ok = (
+                preflight.battery_temp_c is None
+                or (safety.min_battery_temp_c <= preflight.battery_temp_c <= safety.max_battery_temp_c)
+            )
             link_ok = preflight.link_quality_pct >= safety.min_link_quality_pct
             gust_ok = preflight.wind_gust_spread_kmh <= safety.max_gust_spread_kmh
 
             checks: list[dict[str, Any]] = [
                 {"rule": "ESTOP_CLEAR", "passed": not estop_hit, "observed": not estop_hit, "limit": True},
                 {"rule": "DOCK_ONLINE", "passed": preflight.dock_online, "observed": preflight.dock_online, "limit": True},
+                {"rule": "ALTITUDE_DATUM_VALID", "passed": datum_ok, "observed": preflight.altitude_datum, "limit": "AGL_RELATIVE"},
                 {"rule": "MIN_BATTERY_PCT", "passed": preflight.battery_pct >= safety.min_launch_battery_pct, "observed": preflight.battery_pct, "limit": f">= {safety.min_launch_battery_pct}%"},
+                {
+                    "rule": "BATTERY_CELL_HEALTHY",
+                    "passed": cell_v_ok and bat_temp_ok,
+                    "observed": (
+                        f"{preflight.min_cell_voltage_v:.2f}V" if preflight.min_cell_voltage_v is not None else f"{preflight.voltage_v}V"
+                    ) + (f" · {preflight.battery_temp_c:.1f}C" if preflight.battery_temp_c is not None else ""),
+                    "limit": f">= {safety.min_cell_voltage_v}V/cell, {safety.min_battery_temp_c}..{safety.max_battery_temp_c}C",
+                },
                 {"rule": "MAX_WIND_KMH", "passed": preflight.wind_kmh <= safety.max_wind_kmh, "observed": preflight.wind_kmh, "limit": f"<= {safety.max_wind_kmh} km/h"},
                 {"rule": "MAX_GUST_SPREAD", "passed": gust_ok, "observed": preflight.wind_gust_spread_kmh, "limit": f"<= {safety.max_gust_spread_kmh} km/h"},
                 {"rule": "INSIDE_SITE_PERIMETER", "passed": inside_site, "observed": inside_site, "limit": True},
                 {"rule": "OUTSIDE_NO_FLY_ZONE", "passed": hit_nfz is None, "observed": hit_nfz is None, "limit": "clear of NFZs"},
                 {"rule": "CORRIDOR_ROUTE_VALID", "passed": plan.valid, "observed": plan.valid, "limit": True},
-                {"rule": "GNSS_FIX_VALID", "passed": gnss_ok, "observed": f"{preflight.gps_sats} sats / HDOP {preflight.hdop}", "limit": f">= {safety.min_gps_sats} sats, <= {safety.max_hdop}"},
+                {
+                    "rule": "GNSS_FIX_VALID",
+                    "passed": gnss_ok,
+                    "observed": f"fix={preflight.gps_fix_type} · {preflight.gps_sats} sats · HDOP {preflight.hdop} · VDOP {preflight.vdop}",
+                    "limit": f"fix>={safety.min_gps_fix_type}, >={safety.min_gps_sats} sats, HDOP<={safety.max_hdop}, VDOP<={safety.max_vdop}",
+                },
+                {
+                    "rule": "INERTIAL_EKF_HEALTHY",
+                    "passed": ekf_ok,
+                    "observed": f"ekf={preflight.ekf_healthy} · sensors={preflight.sensor_health_ok} · mag={preflight.ekf_mag_ratio}",
+                    "limit": f"healthy & ratios<={safety.max_ekf_variance}",
+                },
+                {
+                    "rule": "VIBRATION_SAFE",
+                    "passed": vib_ok,
+                    "observed": f"{preflight.vibration_rms} m/s2 (clip={preflight.accel_clipping})",
+                    "limit": f"<= {safety.max_vibration_rms} m/s2, clip=0",
+                },
                 {"rule": "C2_LINK_HEALTHY", "passed": link_ok, "observed": f"{preflight.link_quality_pct}%", "limit": f">= {safety.min_link_quality_pct}%"},
                 {"rule": "ENERGY_RESERVE_SAFE", "passed": energy.safe, "observed": f"{energy.projected_landing_battery_pct}%", "limit": f">= {safety.reserve_landing_battery_pct}%"},
             ]
@@ -145,11 +196,35 @@ def build_dispatch_agent(adapter_provider: Any):
                     checks=checks,
                 )
                 state.final_verdict = "ABORTED_PREFLIGHT"
+            elif not datum_ok:
+                decision = DispatchDecision(
+                    go=False,
+                    reason_code="ALTITUDE_DATUM_MISMATCH",
+                    summary=f"Preflight blocked: telemetry altitude datum is {preflight.altitude_datum}; AGL_RELATIVE required.",
+                    checks=checks,
+                )
+                state.final_verdict = "ABORTED_PREFLIGHT"
             elif preflight.battery_pct < safety.min_launch_battery_pct:
                 decision = DispatchDecision(
                     go=False,
                     reason_code="LOW_BATTERY_BLOCK",
                     summary=f"Preflight blocked: battery {preflight.battery_pct:.1f}% is below {safety.min_launch_battery_pct:.0f}% RTH reserve.",
+                    checks=checks,
+                )
+                state.final_verdict = "ABORTED_PREFLIGHT"
+            elif not cell_v_ok:
+                decision = DispatchDecision(
+                    go=False,
+                    reason_code="BATTERY_CELL_UNDERVOLTAGE",
+                    summary=f"Preflight blocked: lowest LiPo cell {preflight.min_cell_voltage_v:.3f}V is below {safety.min_cell_voltage_v:.2f}V.",
+                    checks=checks,
+                )
+                state.final_verdict = "ABORTED_PREFLIGHT"
+            elif not bat_temp_ok:
+                decision = DispatchDecision(
+                    go=False,
+                    reason_code="BATTERY_THERMAL_LIMIT",
+                    summary=f"Preflight blocked: battery temp {preflight.battery_temp_c:.1f}C outside [{safety.min_battery_temp_c:.0f}, {safety.max_battery_temp_c:.0f}]C.",
                     checks=checks,
                 )
                 state.final_verdict = "ABORTED_PREFLIGHT"
@@ -193,11 +268,38 @@ def build_dispatch_agent(adapter_provider: Any):
                     checks=checks,
                 )
                 state.final_verdict = "ABORTED_PREFLIGHT"
+            elif not gnss_fix_ok:
+                decision = DispatchDecision(
+                    go=False,
+                    reason_code="GNSS_NO_3D_FIX",
+                    summary=f"Preflight blocked: GNSS fix_type={preflight.gps_fix_type} (< {safety.min_gps_fix_type} 3D/RTK required).",
+                    checks=checks,
+                )
+                state.final_verdict = "ABORTED_PREFLIGHT"
             elif not gnss_ok:
                 decision = DispatchDecision(
                     go=False,
                     reason_code="GNSS_DEGRADED",
-                    summary=f"Preflight blocked: GNSS degraded ({preflight.gps_sats} sats, HDOP {preflight.hdop}).",
+                    summary=f"Preflight blocked: GNSS degraded ({preflight.gps_sats} sats, HDOP {preflight.hdop}, VDOP {preflight.vdop}).",
+                    checks=checks,
+                )
+                state.final_verdict = "ABORTED_PREFLIGHT"
+            elif not ekf_ok:
+                decision = DispatchDecision(
+                    go=False,
+                    reason_code="EKF_INERTIAL_UNHEALTHY",
+                    summary=(
+                        f"Preflight blocked: EKF/IMU/compass unhealthy "
+                        f"(ekf={preflight.ekf_healthy}, sensors={preflight.sensor_health_ok}, mag_ratio={preflight.ekf_mag_ratio})."
+                    ),
+                    checks=checks,
+                )
+                state.final_verdict = "ABORTED_PREFLIGHT"
+            elif not vib_ok:
+                decision = DispatchDecision(
+                    go=False,
+                    reason_code="EXCESSIVE_VIBRATION",
+                    summary=f"Preflight blocked: IMU vibration {preflight.vibration_rms:.1f} m/s2 or clipping ({preflight.accel_clipping}) unsafe.",
                     checks=checks,
                 )
                 state.final_verdict = "ABORTED_PREFLIGHT"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 from drone_ops.adapters.base import AdapterError, DroneAdapter
@@ -67,13 +68,30 @@ def build_perception_agent(
             "capture_aerial_frame",
             {"camera_mode": current_tel.camera_mode, "altitude_m": current_tel.altitude_m},
         ) as span:
-            frame_path = camera_manager.capture_frame(
-                site=site,
-                alarm=alarm,
-                camera_mode=current_tel.camera_mode,
-                is_recovery=False,
-            )
-            span["outputs"] = {"frame_path": frame_path.name, "lat": alarm.lat, "lon": alarm.lon}
+            try:
+                frame_path = camera_manager.capture_frame(
+                    site=site,
+                    alarm=alarm,
+                    camera_mode=current_tel.camera_mode,
+                    is_recovery=False,
+                    live_hardware=adapter.is_live_hardware,
+                )
+            except AdapterError as exc:
+                span["status"] = "hold"
+                span["outputs"] = {"error": str(exc)}
+                state.final_verdict = "PERCEPTION_HOLD"
+                state.summary = f"Camera capture blocked: {exc}"
+                with contextlib.suppress(AdapterError):
+                    rth_hist = adapter.return_to_home(current_tel, state.flight_plan, site, on_tick=_on_tick)
+                    state.telemetry_history.extend(rth_hist)
+                return state
+            frame_source = camera_manager.last_frame_source
+            span["outputs"] = {
+                "frame_path": frame_path.name,
+                "frame_source": frame_source,
+                "lat": alarm.lat,
+                "lon": alarm.lon,
+            }
 
         with rec.span(
             "perception_agent",
@@ -141,12 +159,19 @@ def build_perception_agent(
 
                         state.telemetry = current_tel
                         state.telemetry_history.append(current_tel)
-                        frame_path = camera_manager.capture_frame(
-                            site=site,
-                            alarm=alarm,
-                            camera_mode=current_tel.camera_mode,
-                            is_recovery=True,
-                        )
+                        try:
+                            frame_path = camera_manager.capture_frame(
+                                site=site,
+                                alarm=alarm,
+                                camera_mode=current_tel.camera_mode,
+                                is_recovery=True,
+                                live_hardware=adapter.is_live_hardware,
+                            )
+                            frame_source = camera_manager.last_frame_source
+                        except AdapterError as exc:
+                            rspan["status"] = "hold"
+                            rspan["outputs"] = {"error": str(exc)}
+                            break
                         new_quality = evaluate_perception_quality(
                             frame_path=frame_path,
                             telemetry=current_tel,
@@ -187,6 +212,7 @@ def build_perception_agent(
                 camera_mode=current_tel.camera_mode,
                 quality=quality,
                 frame_name=frame_path.name,
+                frame_source=frame_source,
             )
             state.final_verdict = "PERCEPTION_HOLD"
             state.summary = quality.hold_reason or "Perception Awareness Hold triggered."
@@ -206,6 +232,7 @@ def build_perception_agent(
                 settings=settings,
                 camera_mode=current_tel.camera_mode,
             )
+            vision = vision.model_copy(update={"frame_source": frame_source})
             state.vision = vision
             span["outputs"] = {
                 "provider": vision.provider,
