@@ -1,13 +1,29 @@
 import { useCallback, useEffect, useState } from "react";
-import { RotateCcw } from "lucide-react";
+import {
+  ChevronRight,
+  Clock,
+  Cpu,
+  Map as MapIcon,
+  MapPin,
+  Moon,
+  OctagonAlert,
+  RotateCcw,
+  ShieldCheck,
+  Sun,
+  Sunset,
+  X,
+} from "lucide-react";
 import { api } from "./api";
 import { AuditView } from "./components/AuditView";
+import {
+  GuidedCard,
+  type GuidedFlowState,
+  type PendingCheckTarget,
+} from "./components/GuidedCard";
 import { HardwareView } from "./components/HardwareView";
-import { MissionInspector } from "./components/MissionInspector";
-import { OperationsDrawer } from "./components/OperationsDrawer";
 import { SiteConfigView } from "./components/SiteConfigView";
 import { SpatialAirspaceView } from "./components/SpatialAirspaceView";
-import { TopBar, type AppView, type ThemeMode } from "./components/TopBar";
+import { humanScenario, humanVerdict } from "./humanize";
 import type {
   AuditVerification,
   FleetConfig,
@@ -17,19 +33,33 @@ import type {
   MemoryEntry,
   MissionRecord,
   NoFlyZone,
+  ScenarioDef,
   SiteProfile,
   SystemFsmStatus,
   TelemetrySnapshot,
 } from "./types";
 
+type ThemeMode = "light" | "dusk" | "dark";
+type ModalSection = null | "history" | "sites" | "hardware" | "audit";
+
 const THEME_CYCLE: ThemeMode[] = ["light", "dusk", "dark"];
 
+function medianWind(samples: unknown, fallback: number): number {
+  if (!Array.isArray(samples) || samples.length === 0) return fallback;
+  const nums = samples.map(Number).filter((n) => !Number.isNaN(n)).sort((a, b) => a - b);
+  if (nums.length === 0) return fallback;
+  const mid = Math.floor(nums.length / 2);
+  return nums.length % 2 === 1 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
+}
+
 export default function App() {
-  const [view, setView] = useState<AppView>("ops");
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem("droneops_theme");
     return saved === "dark" || saved === "dusk" ? saved : "light";
   });
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [modalSection, setModalSection] = useState<ModalSection>(null);
+
   const [fleetStatus, setFleetStatus] = useState<FleetStatus | null>(null);
   const [sites, setSites] = useState<SiteProfile[]>([]);
   const [missions, setMissions] = useState<MissionRecord[]>([]);
@@ -37,6 +67,10 @@ export default function App() {
   const [vmsEvents, setVmsEvents] = useState<Array<Record<string, any>>>([]);
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
   const [systemFsm, setSystemFsm] = useState<SystemFsmStatus | null>(null);
+  const [auditVerification, setAuditVerification] = useState<AuditVerification | null>(null);
+
+  const [flowState, setFlowState] = useState<GuidedFlowState>("ready");
+  const [pendingTarget, setPendingTarget] = useState<PendingCheckTarget | null>(null);
   const [activeMission, setActiveMission] = useState<MissionRecord | null>(null);
   const [liveTelemetry, setLiveTelemetry] = useState<TelemetrySnapshot | null>(null);
   const [previewPlan, setPreviewPlan] = useState<{
@@ -45,8 +79,7 @@ export default function App() {
     flight_plan: FlightPlan;
     inside_perimeter: boolean;
   } | null>(null);
-  const [auditVerification, setAuditVerification] = useState<AuditVerification | null>(null);
-  const [wsConnected, setWsConnected] = useState(false);
+
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -63,7 +96,7 @@ export default function App() {
     }, 2600);
   };
 
-  const refreshAll = useCallback(async (selectLatest = false) => {
+  const refreshAll = useCallback(async () => {
     const [status, allSites, missionList, vms, ledger, fsm] = await Promise.all([
       api.getFleetStatus(),
       api.listSites(),
@@ -80,20 +113,10 @@ export default function App() {
     setVmsEvents(vms);
     setLedgerEntries(ledger);
     setSystemFsm(fsm);
-
-    setActiveMission((prev) => {
-      const siteList = missionList.filter((m) => m.site_id === status.active_site.site_id);
-      if (selectLatest) return siteList[0] || missionList[0] || null;
-      if (prev) {
-        const found = missionList.find((m) => m.mission_id === prev.mission_id);
-        if (found && found.site_id === status.active_site.site_id) return found;
-      }
-      return siteList[0] || null;
-    });
   }, []);
 
   useEffect(() => {
-    refreshAll(true).catch((err) => setErrorMsg(String(err)));
+    refreshAll().catch((err) => setErrorMsg(String(err)));
     api.verifyAudit().then(setAuditVerification).catch(() => {});
   }, [refreshAll]);
 
@@ -106,11 +129,6 @@ export default function App() {
     const connect = () => {
       if (closed) return;
       ws = new WebSocket(wsUrl);
-      ws.onopen = () => setWsConnected(true);
-      ws.onclose = () => {
-        setWsConnected(false);
-        if (!closed) setTimeout(connect, 2500);
-      };
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
@@ -121,8 +139,11 @@ export default function App() {
             msg.event === "approval_required"
           ) {
             setLiveTelemetry(null);
-            if (msg.mission) setActiveMission(msg.mission);
-            refreshAll(false).catch(() => {});
+            if (msg.mission) {
+              setActiveMission(msg.mission);
+              setFlowState(msg.event === "approval_required" ? "flying" : "review");
+            }
+            refreshAll().catch(() => {});
           } else if (
             msg.event === "estop_changed" ||
             msg.event === "site_changed" ||
@@ -131,11 +152,14 @@ export default function App() {
             msg.event === "memory_deleted" ||
             msg.event === "reset"
           ) {
-            refreshAll(msg.event === "reset").catch(() => {});
+            refreshAll().catch(() => {});
           }
         } catch {
           // ignore malformed frame
         }
+      };
+      ws.onclose = () => {
+        if (!closed) setTimeout(connect, 2500);
       };
     };
 
@@ -152,327 +176,508 @@ export default function App() {
 
   if (!fleetStatus) {
     return (
-      <div className="page">
+      <div className="gmap-loading">
         <div className="panel" style={{ padding: 28, fontSize: 15 }}>
-          {errorMsg ? `Unable to reach DroneOps backend: ${errorMsg}` : "Starting DroneOps X2 console..."}
+          {errorMsg ? `Unable to connect: ${errorMsg}` : "Opening site map..."}
         </div>
       </div>
     );
   }
 
   const activeSite = fleetStatus.active_site;
-  const stats = fleetStatus.stats;
   const siteMissions = missions.filter((m) => m.site_id === activeSite.site_id);
 
+  const resetToReady = () => {
+    setPendingTarget(null);
+    setPreviewPlan(null);
+    setActiveMission(null);
+    setLiveTelemetry(null);
+    setFlowState("ready");
+  };
+
+  const handlePickScenario = async (sc: ScenarioDef) => {
+    const alarm = sc.alarm as Record<string, any>;
+    const d = sc.defaults as Record<string, any>;
+    const lat = Number(alarm.lat ?? activeSite.dock_home.lat);
+    const lon = Number(alarm.lon ?? activeSite.dock_home.lon);
+    const windKmh = medianWind(d.wind_samples_kmh, Number(d.wind_kmh ?? 15));
+    const batteryPct = Number(d.battery_pct ?? 84);
+    const altM = Number(d.altitude_m ?? 34);
+    const dockOnline = d.dock_online !== false;
+    const copy = humanScenario(sc);
+
+    try {
+      const res = await api.planFlight({
+        lat,
+        lon,
+        alt_m: altM,
+        site_id: activeSite.site_id,
+        wind_kmh: windKmh,
+        battery_pct: batteryPct,
+      });
+      setActiveMission(null);
+      setPreviewPlan({
+        lat,
+        lon,
+        flight_plan: res.flight_plan,
+        inside_perimeter: res.inside_perimeter,
+      });
+      setPendingTarget({
+        kind: "scenario",
+        title: copy.title,
+        subtitle: copy.subtitle,
+        scenario: sc,
+        lat,
+        lon,
+        windKmh,
+        batteryPct,
+        dockOnline,
+        insidePerimeter: res.inside_perimeter,
+        flightPlan: res.flight_plan,
+        energyBudget: res.energy_budget,
+      });
+      setFlowState("check");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleMapClick = async (lat: number, lon: number) => {
+    try {
+      const res = await api.planFlight({ lat, lon, site_id: activeSite.site_id });
+      setActiveMission(null);
+      setPreviewPlan({
+        lat,
+        lon,
+        flight_plan: res.flight_plan,
+        inside_perimeter: res.inside_perimeter,
+      });
+      setPendingTarget({
+        kind: "map",
+        title: "Selected map spot",
+        subtitle: `Spot inside ${activeSite.name}`,
+        lat,
+        lon,
+        windKmh: 15,
+        batteryPct: 84,
+        dockOnline: Boolean(fleetStatus.adapter_status.connected ?? true),
+        insidePerimeter: res.inside_perimeter,
+        flightPlan: res.flight_plan,
+        energyBudget: res.energy_budget,
+      });
+      setFlowState("check");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleConfirmSend = async () => {
+    if (!pendingTarget) return;
+    setBusy(true);
+    setFlowState("flying");
+    try {
+      const m =
+        pendingTarget.kind === "scenario" && pendingTarget.scenario
+          ? await api.runScenario(pendingTarget.scenario.scenario_id, activeSite.site_id)
+          : await api.sendAlarm({
+              site_id: activeSite.site_id,
+              source: "operator-map-click",
+              zone_id: "selected_spot",
+              lat: pendingTarget.lat,
+              lon: pendingTarget.lon,
+              rule: "Check operator-selected spot for anything unusual",
+              severity: "high",
+            });
+      setPreviewPlan(null);
+      setPendingTarget(null);
+      setActiveMission(m);
+      setFlowState(m.final_verdict === "AWAITING_APPROVAL" ? "flying" : "review");
+      await refreshAll();
+    } catch (err) {
+      handleError(err);
+      setFlowState("check");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const themeLabel =
+    theme === "light" ? "Daylight" : theme === "dusk" ? "Dusk" : "Night";
+
   return (
-    <div>
-      <TopBar
-        view={view}
-        onViewChange={setView}
+    <div className="gmap-shell">
+      {/* Full-Screen Interactive Map Canvas */}
+      <SpatialAirspaceView
+        site={activeSite}
+        activeMission={activeMission}
+        liveTelemetry={liveTelemetry}
+        memories={memories}
+        previewPlan={previewPlan}
+        fullScreen
+        onMapClickCoordinate={handleMapClick}
+        onDispatchCoordinate={handleMapClick}
+      />
+
+      {/* Top-Left Google Maps Floating Guide Card */}
+      <GuidedCard
         sites={sites}
-        activeSiteId={activeSite.site_id}
+        activeSite={activeSite}
+        fleetConfig={fleetStatus.config}
+        adapterStatus={fleetStatus.adapter_status}
+        flowState={flowState}
+        pendingTarget={pendingTarget}
+        activeMission={activeMission}
+        liveTelemetry={liveTelemetry}
+        busy={busy}
+        onOpenMenu={() => setMenuOpen(true)}
         onSelectSite={async (siteId) => {
           try {
             const s = await api.activateSite(siteId);
-            setPreviewPlan(null);
-            await refreshAll(false);
+            resetToReady();
+            await refreshAll();
             showToast(`Switched to ${s.name}`);
           } catch (err) {
             handleError(err);
           }
         }}
-        fleetConfig={fleetStatus.config}
-        onAutonomyChange={async (mode) => {
+        onPickScenario={handlePickScenario}
+        onBackToReady={resetToReady}
+        onConfirmSend={handleConfirmSend}
+        onApproveLaunch={async (id) => {
+          setBusy(true);
           try {
-            await api.updateFleetConfig({ ...fleetStatus.config, autonomy_mode: mode });
-            await refreshAll(false);
-            showToast(`Control mode: ${mode}`);
+            const m = await api.approveMission(id);
+            setActiveMission(m);
+            setFlowState("review");
+            await refreshAll();
           } catch (err) {
             handleError(err);
+          } finally {
+            setBusy(false);
           }
         }}
-        theme={theme}
-        onCycleTheme={() =>
-          setTheme((cur) => THEME_CYCLE[(THEME_CYCLE.indexOf(cur) + 1) % THEME_CYCLE.length])
-        }
-        onTriggerEstop={async () => {
-          await api.triggerEstop("Operator Emergency Stop");
-          await refreshAll(false);
-          showToast("E-STOP Engaged");
+        onRejectLaunch={async (id) => {
+          setBusy(true);
+          try {
+            const m = await api.rejectMission(id);
+            setActiveMission(m);
+            setFlowState("review");
+            await refreshAll();
+          } catch (err) {
+            handleError(err);
+          } finally {
+            setBusy(false);
+          }
         }}
-        onClearEstop={async () => {
-          await api.clearEstop();
-          await refreshAll(false);
-          showToast("E-STOP Cleared");
+        onPinNormal={async (missionId, note) => {
+          await api.pinMemory({ mission_id: missionId, operator_note: note, ttl_hours: null });
+          await refreshAll();
+          showToast("Marked as normal — future false alarms silenced");
+        }}
+        onUploadPhoto={async (fd) => {
+          const res = await api.uploadFrame(fd);
+          setActiveMission(res.mission);
+          setFlowState("review");
+          await refreshAll();
+          showToast("Photo checked");
         }}
       />
 
-      <main className="page">
-        {errorMsg && (
-          <div
-            className="card"
-            style={{
-              borderColor: "var(--danger)",
-              background: "var(--danger-soft)",
-              marginBottom: 14,
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
+      {/* Minimal Top-Right Floating Safety & Display Controls */}
+      <div className="gmap-top-right">
+        <button
+          type="button"
+          className="gmap-float-btn"
+          onClick={() =>
+            setTheme((cur) => THEME_CYCLE[(THEME_CYCLE.indexOf(cur) + 1) % THEME_CYCLE.length])
+          }
+          aria-label={`Theme: ${themeLabel}`}
+          title="Switch Daylight / Dusk / Night view"
+        >
+          {theme === "light" ? (
+            <Sun size={15} />
+          ) : theme === "dusk" ? (
+            <Sunset size={15} />
+          ) : (
+            <Moon size={15} />
+          )}
+          {themeLabel}
+        </button>
+
+        {fleetStatus.config.estop_active ? (
+          <button
+            type="button"
+            className="btn btn-success"
+            onClick={async () => {
+              await api.clearEstop();
+              await refreshAll();
+              showToast("Drone ready again");
             }}
           >
-            <span style={{ color: "var(--danger-text)", fontWeight: 500 }}>{errorMsg}</span>
-            <button type="button" className="btn btn-sm" onClick={() => setErrorMsg(null)}>
-              Dismiss
-            </button>
-          </div>
+            Resume Drone
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-estop"
+            onClick={async () => {
+              await api.triggerEstop("Operator Emergency Stop");
+              await refreshAll();
+              showToast("Emergency Stop engaged");
+            }}
+          >
+            <OctagonAlert size={15} /> Stop Drone
+          </button>
         )}
+      </div>
 
-        <section className="summary-strip" aria-label="Operational Summary">
-          <div className="summary-metrics">
-            <span className="status-live-pill">
-              <span className={`dot ${wsConnected ? "" : "warn"}`} />
-              {fleetStatus.config.drone_adapter === "digital_twin"
-                ? "Digital Twin"
-                : fleetStatus.config.drone_adapter.toUpperCase()}{" "}
-              · FSM {systemFsm?.fsm.state ?? "DOCKED"}
-            </span>
-            <span className="summary-stat">
-              Missions <strong>{stats.total_missions ?? 0}</strong>
-            </span>
-            <span className="summary-stat">
-              Hazards <strong style={{ color: "var(--coral-text)" }}>{stats.verified_incidents ?? 0}</strong>
-            </span>
-            <span className="summary-stat">
-              Safe Detours <strong style={{ color: "var(--accent-text)" }}>{stats.nfz_detours ?? 0}</strong>
-            </span>
-            <span className="summary-stat">
-              Auto-Recovered <strong>{stats.auto_recoveries ?? 0}</strong>
-            </span>
-            <span className="summary-stat">
-              Silenced / Stopped{" "}
-              <strong style={{ color: "var(--success-text)" }}>
-                {(stats.suppressed_false_positives ?? 0) + (stats.aborted_preflight ?? 0)}
-              </strong>
-            </span>
-          </div>
+      {/* Floating Error Notice if backend call fails */}
+      {errorMsg && (
+        <div className="gmap-error-toast">
+          <span>{errorMsg}</span>
+          <button type="button" className="btn btn-sm" onClick={() => setErrorMsg(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
 
-          <div style={{ display: "flex", gap: 8 }}>
-            <a className="btn btn-sm" href="/docs" target="_blank" rel="noreferrer">
-              API Docs
-            </a>
-            <a className="btn btn-sm" href="/metrics" target="_blank" rel="noreferrer">
-              Metrics
-            </a>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={async () => {
-                await api.resetDemo();
-                setActiveMission(null);
-                setPreviewPlan(null);
-                await refreshAll(false);
-                setAuditVerification(await api.verifyAudit());
-                showToast("Mission log cleared");
-              }}
-            >
-              <RotateCcw size={13} /> Reset Demo
-            </button>
-          </div>
-        </section>
-
-        {view === "ops" && (
-          <section className="ops-grid">
-            <div className="ops-left">
-              <SpatialAirspaceView
-                site={activeSite}
-                activeMission={activeMission}
-                liveTelemetry={liveTelemetry}
-                memories={memories}
-                previewPlan={previewPlan}
-                onMapClickCoordinate={async (lat, lon) => {
-                  try {
-                    const res = await api.planFlight({ lat, lon, site_id: activeSite.site_id });
-                    setPreviewPlan({
-                      lat,
-                      lon,
-                      flight_plan: res.flight_plan,
-                      inside_perimeter: res.inside_perimeter,
-                    });
-                  } catch (err) {
-                    handleError(err);
-                  }
-                }}
-                onDispatchCoordinate={async (lat, lon) => {
-                  setBusy(true);
-                  try {
-                    const m = await api.sendAlarm({
-                      site_id: activeSite.site_id,
-                      source: "tactical-map-dispatch",
-                      zone_id: "map_pin_target",
-                      lat,
-                      lon,
-                      rule: "Inspect operator-selected GPS coordinate for anomalies",
-                      severity: "high",
-                    });
-                    setPreviewPlan(null);
-                    setActiveMission(m);
-                    await refreshAll(false);
-                  } catch (err) {
-                    handleError(err);
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              />
-
-              <MissionInspector
-                mission={activeMission}
-                liveTelemetry={liveTelemetry}
-                liveVideoUrl={fleetStatus.config.live_video_url}
-                onApprove={async (id) => {
-                  setBusy(true);
-                  try {
-                    const m = await api.approveMission(id);
-                    setActiveMission(m);
-                    await refreshAll(false);
-                    showToast("Launch approved & completed");
-                  } catch (err) {
-                    handleError(err);
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-                onReject={async (id) => {
-                  const m = await api.rejectMission(id);
-                  setActiveMission(m);
-                  await refreshAll(false);
-                  showToast("Launch cancelled");
-                }}
-                onPinMemory={async (missionId, note, ttl) => {
-                  await api.pinMemory({
-                    mission_id: missionId,
-                    operator_note: note,
-                    ttl_hours: ttl,
-                  });
-                  await refreshAll(false);
-                  showToast("Pinned to GPS memory — future alerts silenced");
-                }}
-              />
+      {/* Slide-Over Menu Drawer (☰) */}
+      {menuOpen && (
+        <div className="gdrawer-backdrop" onClick={() => setMenuOpen(false)}>
+          <nav
+            className="gdrawer"
+            aria-label="Application Menu"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="gdrawer-head">
+              <div className="brand">
+                <div className="brand-mark">X2</div>
+                <div className="brand-title">DroneOps</div>
+              </div>
+              <button
+                type="button"
+                className="gcard-menu-btn"
+                onClick={() => setMenuOpen(false)}
+                aria-label="Close menu"
+              >
+                <X size={18} />
+              </button>
             </div>
 
-            <OperationsDrawer
-              site={activeSite}
-              missions={siteMissions}
-              activeMission={activeMission}
-              busy={busy}
-              onRunScenario={async (scenarioId) => {
-                setBusy(true);
-                setPreviewPlan(null);
-                try {
-                  const m = await api.runScenario(scenarioId, activeSite.site_id);
-                  setActiveMission(m);
-                  await refreshAll(false);
-                } catch (err) {
-                  handleError(err);
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              onSelectMission={(m) => {
-                setPreviewPlan(null);
-                setActiveMission(m);
-              }}
-              onSelectMissionById={(mid) => {
-                const found = missions.find((x) => x.mission_id === mid);
-                if (found) {
-                  setPreviewPlan(null);
-                  setActiveMission(found);
-                }
-              }}
-              onSendCustomAlarm={async (payload) => {
-                setBusy(true);
-                setPreviewPlan(null);
-                try {
-                  const m = await api.sendAlarm(payload);
-                  setActiveMission(m);
-                  await refreshAll(false);
-                } catch (err) {
-                  handleError(err);
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              onUploadFrame={async (fd) => {
-                const res = await api.uploadFrame(fd);
-                setActiveMission(res.mission);
-                await refreshAll(false);
-                showToast("Uploaded frame inspected");
-              }}
-              onAskDebugger={(q) => api.askDebugger(q)}
-            />
-          </section>
-        )}
+            <div className="gdrawer-items">
+              <button
+                type="button"
+                className="gdrawer-item"
+                onClick={() => {
+                  setModalSection(null);
+                  setMenuOpen(false);
+                }}
+              >
+                <MapIcon size={17} /> <span>Map &amp; Alerts</span>
+              </button>
+              <button
+                type="button"
+                className="gdrawer-item"
+                onClick={() => {
+                  setModalSection("history");
+                  setMenuOpen(false);
+                }}
+              >
+                <Clock size={17} /> <span>Past Flights ({siteMissions.length})</span>
+              </button>
+              <button
+                type="button"
+                className="gdrawer-item"
+                onClick={() => {
+                  setModalSection("sites");
+                  setMenuOpen(false);
+                }}
+              >
+                <MapPin size={17} /> <span>Sites &amp; Off-Limits Areas</span>
+              </button>
+              <button
+                type="button"
+                className="gdrawer-item"
+                onClick={() => {
+                  setModalSection("hardware");
+                  setMenuOpen(false);
+                }}
+              >
+                <Cpu size={17} /> <span>Connect Real Drone</span>
+              </button>
+              <button
+                type="button"
+                className="gdrawer-item"
+                onClick={() => {
+                  setModalSection("audit");
+                  setMenuOpen(false);
+                }}
+              >
+                <ShieldCheck size={17} /> <span>Safety Records</span>
+              </button>
+            </div>
 
-        {view === "sites" && (
-          <SiteConfigView
-            sites={sites}
-            activeSite={activeSite}
-            memories={memories}
-            onActivateSite={async (id) => {
-              const s = await api.activateSite(id);
-              await refreshAll(false);
-              showToast(`Activated ${s.name}`);
-            }}
-            onSaveSite={async (s) => {
-              await api.saveSite(s);
-              await refreshAll(false);
-              showToast("Site safety settings saved");
-            }}
-            onAddNfz={async (siteId, nfz: NoFlyZone) => {
-              await api.addNfz(siteId, nfz);
-              await refreshAll(false);
-              showToast("No-Fly Zone added");
-            }}
-            onRemoveNfz={async (siteId, nfzId) => {
-              await api.removeNfz(siteId, nfzId);
-              await refreshAll(false);
-              showToast("No-Fly Zone removed");
-            }}
-            onDeleteMemory={async (id) => {
-              await api.deleteMemory(id);
-              await refreshAll(false);
-              showToast("Silenced pin removed");
-            }}
-          />
-        )}
+            <div className="gdrawer-footer">
+              <label className="gdrawer-toggle">
+                <input
+                  type="checkbox"
+                  checked={fleetStatus.config.autonomy_mode === "SUPERVISED"}
+                  onChange={async (e) => {
+                    const nextMode = e.target.checked ? "SUPERVISED" : "AUTONOMOUS";
+                    await api.updateFleetConfig({ ...fleetStatus.config, autonomy_mode: nextMode });
+                    await refreshAll();
+                    showToast(
+                      nextMode === "SUPERVISED"
+                        ? "Will ask before takeoff"
+                        : "Automatic takeoff enabled"
+                    );
+                  }}
+                />
+                <span>Ask me before takeoff</span>
+              </label>
 
-        {view === "hardware" && (
-          <HardwareView
-            fleetStatus={fleetStatus}
-            vmsEvents={vmsEvents}
-            systemFsm={systemFsm}
-            onSaveConfig={async (cfg: FleetConfig) => {
-              await api.updateFleetConfig(cfg);
-              await refreshAll(false);
-              showToast("Hardware adapter settings saved");
-            }}
-          />
-        )}
+              <button
+                type="button"
+                className="gcard-link-btn"
+                onClick={async () => {
+                  await api.resetDemo();
+                  resetToReady();
+                  await refreshAll();
+                  setAuditVerification(await api.verifyAudit());
+                  setMenuOpen(false);
+                  showToast("Demo data cleared");
+                }}
+              >
+                <RotateCcw size={13} /> Reset demo data
+              </button>
+            </div>
+          </nav>
+        </div>
+      )}
 
-        {view === "audit" && (
-          <AuditView
-            verification={auditVerification}
-            missions={missions}
-            ledgerEntries={ledgerEntries}
-            stats={stats}
-            onVerifyNow={async () => {
-              const v = await api.verifyAudit();
-              setAuditVerification(v);
-              showToast(v.valid ? "Audit chain verified intact" : "Audit tamper detected");
-            }}
-          />
-        )}
-      </main>
+      {/* Modal Overlay for Secondary Menu Views */}
+      {modalSection && (
+        <div className="gmodal-backdrop" onClick={() => setModalSection(null)}>
+          <div className="gmodal" onClick={(e) => e.stopPropagation()}>
+            <div className="gmodal-head">
+              <span style={{ fontWeight: 700, fontSize: 16 }}>
+                {modalSection === "history"
+                  ? `Past Flights · ${activeSite.name}`
+                  : modalSection === "sites"
+                  ? "Sites & Off-Limits Areas"
+                  : modalSection === "hardware"
+                  ? "Connect Real Drone & Camera"
+                  : "Safety Records"}
+              </span>
+              <button
+                type="button"
+                className="gcard-menu-btn"
+                onClick={() => setModalSection(null)}
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="gmodal-body">
+              {modalSection === "history" && (
+                <div className="stack">
+                  {siteMissions.length === 0 ? (
+                    <div className="empty-state">No flights recorded yet for this site.</div>
+                  ) : (
+                    siteMissions.map((m) => {
+                      const v = humanVerdict(m.final_verdict);
+                      return (
+                        <button
+                          key={m.mission_id}
+                          type="button"
+                          className="galert-item"
+                          onClick={() => {
+                            setActiveMission(m);
+                            setPreviewPlan(null);
+                            setPendingTarget(null);
+                            setFlowState("review");
+                            setModalSection(null);
+                          }}
+                        >
+                          <div style={{ textAlign: "left" }}>
+                            <div className="galert-title">{v.label}</div>
+                            <div className="galert-sub">
+                              {m.alarm.zone_id.replace(/_/g, " ")} · {m.telemetry.battery_pct}% battery left
+                            </div>
+                          </div>
+                          <ChevronRight size={17} color="var(--muted)" />
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
+              {modalSection === "sites" && (
+                <SiteConfigView
+                  sites={sites}
+                  activeSite={activeSite}
+                  memories={memories}
+                  onActivateSite={async (id) => {
+                    const s = await api.activateSite(id);
+                    resetToReady();
+                    await refreshAll();
+                    showToast(`Switched to ${s.name}`);
+                  }}
+                  onSaveSite={async (s) => {
+                    await api.saveSite(s);
+                    await refreshAll();
+                    showToast("Site safety limits saved");
+                  }}
+                  onAddNfz={async (siteId, nfz: NoFlyZone) => {
+                    await api.addNfz(siteId, nfz);
+                    await refreshAll();
+                    showToast("Off-limits area added");
+                  }}
+                  onRemoveNfz={async (siteId, nfzId) => {
+                    await api.removeNfz(siteId, nfzId);
+                    await refreshAll();
+                    showToast("Off-limits area removed");
+                  }}
+                  onDeleteMemory={async (id) => {
+                    await api.deleteMemory(id);
+                    await refreshAll();
+                    showToast("Normal spot removed");
+                  }}
+                />
+              )}
+
+              {modalSection === "hardware" && (
+                <HardwareView
+                  fleetStatus={fleetStatus}
+                  vmsEvents={vmsEvents}
+                  systemFsm={systemFsm}
+                  onSaveConfig={async (cfg: FleetConfig) => {
+                    await api.updateFleetConfig(cfg);
+                    await refreshAll();
+                    showToast("Drone connection saved");
+                  }}
+                />
+              )}
+
+              {modalSection === "audit" && (
+                <AuditView
+                  verification={auditVerification}
+                  missions={missions}
+                  ledgerEntries={ledgerEntries}
+                  stats={fleetStatus.stats}
+                  onVerifyNow={async () => {
+                    const v = await api.verifyAudit();
+                    setAuditVerification(v);
+                    showToast(v.valid ? "Records verified intact" : "Record mismatch detected");
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && <div className="toast-pill">{toast}</div>}
     </div>
