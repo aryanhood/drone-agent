@@ -35,7 +35,7 @@ export function SiteConfigView({
   const [maxAlt, setMaxAlt] = useState(String(activeSite.safety.max_inspection_alt_m));
   const [maxGsd, setMaxGsd] = useState(String(activeSite.safety.max_gsd_cm_px));
 
-  const [nfzName, setNfzName] = useState("Temporary Crane Exclusion");
+  const [nfzName, setNfzName] = useState("Temporary Crane Area");
   const [nfzLat, setNfzLat] = useState(String((activeSite.dock_home.lat + 0.0008).toFixed(5)));
   const [nfzLon, setNfzLon] = useState(String((activeSite.dock_home.lon + 0.0008).toFixed(5)));
   const [nfzBuf, setNfzBuf] = useState("20");
@@ -63,7 +63,7 @@ export function SiteConfigView({
       name: newName.trim(),
       region: newRegion.trim(),
       industry: newIndustry.trim(),
-      description: `Custom deployment site (${newRadiusM}m boundary)`,
+      description: `Custom location (${newRadiusM} m site radius)`,
       dock_id: `DOCK_${slug.slice(0, 8).toUpperCase()}`,
       drone_id: `DRONE_${slug.slice(0, 8).toUpperCase()}`,
       dock_home: { lat, lon },
@@ -88,14 +88,14 @@ export function SiteConfigView({
         <div className="panel">
           <div className="panel-head">
             <span className="panel-title">
-              <MapPin size={18} color="var(--accent)" /> Deployment Sites
+              <MapPin size={18} color="var(--accent)" /> Your Sites
             </span>
             <a
               className="btn btn-sm"
               href={`/api/v1/sites/${encodeURIComponent(activeSite.site_id)}/export.geojson`}
               download
             >
-              <Download size={14} /> Export GeoJSON
+              <Download size={14} /> Download map
             </a>
           </div>
           <div className="panel-body stack">
@@ -114,7 +114,7 @@ export function SiteConfigView({
                 <div>
                   <div style={{ fontWeight: 700, fontSize: 15 }}>{s.name}</div>
                   <div style={{ fontSize: 13, color: "var(--subtext)", marginTop: 2 }}>
-                    {s.region} · {s.industry} · {s.no_fly_zones.length} No-Fly Zone(s)
+                    {s.region} · {s.no_fly_zones.length} off-limits area(s)
                   </div>
                 </div>
                 <button
@@ -122,7 +122,7 @@ export function SiteConfigView({
                   className={`btn btn-sm ${s.site_id === activeSite.site_id ? "btn-primary" : ""}`}
                   onClick={() => onActivateSite(s.site_id)}
                 >
-                  {s.site_id === activeSite.site_id ? "Active" : "Switch Here"}
+                  {s.site_id === activeSite.site_id ? "Active" : "Use This Site"}
                 </button>
               </div>
             ))}
@@ -132,15 +132,15 @@ export function SiteConfigView({
         <div className="panel">
           <div className="panel-head">
             <span className="panel-title">
-              <Plus size={18} color="var(--accent)" /> Add a New Physical Site
+              <Plus size={18} color="var(--accent)" /> Add a New Location
             </span>
           </div>
           <div className="panel-body">
             <form onSubmit={handleCreateSite}>
               <div className="field">
-                <label>Site Name</label>
+                <label>Location Name</label>
                 <input
-                  placeholder="e.g. Antwerp Chemical Hub"
+                  placeholder="e.g. West Solar Yard"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                 />
@@ -151,26 +151,26 @@ export function SiteConfigView({
                   <input value={newRegion} onChange={(e) => setNewRegion(e.target.value)} />
                 </div>
                 <div className="field">
-                  <label>Industry</label>
+                  <label>Site Type</label>
                   <input value={newIndustry} onChange={(e) => setNewIndustry(e.target.value)} />
                 </div>
               </div>
               <div className="row-3">
                 <div className="field">
-                  <label>Dock Latitude</label>
+                  <label>Latitude</label>
                   <input value={newLat} onChange={(e) => setNewLat(e.target.value)} />
                 </div>
                 <div className="field">
-                  <label>Dock Longitude</label>
+                  <label>Longitude</label>
                   <input value={newLon} onChange={(e) => setNewLon(e.target.value)} />
                 </div>
                 <div className="field">
-                  <label>Radius (m)</label>
+                  <label>Site radius (m)</label>
                   <input value={newRadiusM} onChange={(e) => setNewRadiusM(e.target.value)} />
                 </div>
               </div>
               <button type="submit" className="btn btn-primary" style={{ width: "100%" }}>
-                Create &amp; Activate Site
+                Save &amp; Switch to Location
               </button>
             </form>
           </div>
@@ -181,25 +181,25 @@ export function SiteConfigView({
         <div className="panel">
           <div className="panel-head">
             <span className="panel-title">
-              <Shield size={18} color="var(--accent)" /> Safety Limits &amp; No-Fly Zones
+              <Shield size={18} color="var(--accent)" /> Flight Safety Rules &amp; Off-Limits Areas
             </span>
           </div>
           <div className="panel-body">
             <div className="row-2">
               <div className="field">
-                <label>Max Wind Speed (km/h)</label>
+                <label>Strongest safe wind (km/h)</label>
                 <input type="number" value={maxWind} onChange={(e) => setMaxWind(e.target.value)} />
               </div>
               <div className="field">
-                <label>Min Launch Battery (%)</label>
+                <label>Minimum battery to launch (%)</label>
                 <input type="number" value={minBat} onChange={(e) => setMinBat(e.target.value)} />
               </div>
               <div className="field">
-                <label>Max Inspection Alt (m)</label>
+                <label>Maximum flight height (m)</label>
                 <input type="number" value={maxAlt} onChange={(e) => setMaxAlt(e.target.value)} />
               </div>
               <div className="field">
-                <label>Max Camera GSD (cm/px)</label>
+                <label>Photo clarity limit (cm/px)</label>
                 <input type="number" step="0.1" value={maxGsd} onChange={(e) => setMaxGsd(e.target.value)} />
               </div>
             </div>
@@ -220,11 +220,11 @@ export function SiteConfigView({
                 })
               }
             >
-              Save Safety Limits
+              Save Safety Rules
             </button>
 
             <div style={{ fontSize: 13, fontWeight: 700, color: "var(--subtext)", marginBottom: 8 }}>
-              NO-FLY ZONES ({activeSite.no_fly_zones.length})
+              Off-Limits Areas ({activeSite.no_fly_zones.length})
             </div>
             <div className="stack" style={{ marginBottom: 14 }}>
               {activeSite.no_fly_zones.map((n) => (
@@ -234,14 +234,17 @@ export function SiteConfigView({
                   style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}
                 >
                   <div>
-                    <div style={{ fontWeight: 700, fontSize: 14.5 }}>{n.name}</div>
-                    <div className="mono" style={{ fontSize: 12.5, color: "var(--subtext)" }}>
-                      Buffer {n.buffer_m}m · Ceiling {n.min_alt_m}–{n.max_alt_m}m
+                    <div style={{ fontWeight: 700, fontSize: 14.5 }}>
+                      {n.name.replace(/\s*\bNFZ\b/gi, "").trim()}
+                    </div>
+                    <div style={{ fontSize: 12.5, color: "var(--subtext)" }}>
+                      Keep {n.buffer_m} m away · Up to {n.max_alt_m} m high
                     </div>
                   </div>
                   <button
                     type="button"
                     className="btn btn-sm"
+                    aria-label="Remove off-limits area"
                     onClick={() => onRemoveNfz(activeSite.site_id, n.nfz_id)}
                   >
                     <Trash2 size={14} />
@@ -268,17 +271,17 @@ export function SiteConfigView({
                   min_alt_m: 0,
                   max_alt_m: 250,
                   buffer_m: Number(nfzBuf),
-                  reason: "Operator-configured airspace restriction",
+                  reason: "User-added off-limits area",
                 });
               }}
             >
               <div className="row-2">
                 <div className="field">
-                  <label>New No-Fly Zone Name</label>
+                  <label>Area Name</label>
                   <input value={nfzName} onChange={(e) => setNfzName(e.target.value)} />
                 </div>
                 <div className="field">
-                  <label>Safety Buffer (m)</label>
+                  <label>Safety space around it (m)</label>
                   <input type="number" value={nfzBuf} onChange={(e) => setNfzBuf(e.target.value)} />
                 </div>
               </div>
@@ -293,7 +296,7 @@ export function SiteConfigView({
                 </div>
               </div>
               <button type="submit" className="btn" style={{ width: "100%" }}>
-                + Add No-Fly Zone
+                + Add Off-Limits Area
               </button>
             </form>
           </div>
@@ -301,11 +304,11 @@ export function SiteConfigView({
 
         <div className="panel">
           <div className="panel-head">
-            <span className="panel-title">Silenced False-Alarm Pins ({memories.length})</span>
+            <span className="panel-title">Marked Normal Spots ({memories.length})</span>
           </div>
           <div className="panel-body stack">
             {memories.length === 0 ? (
-              <div className="empty-state">No silenced spots pinned for this site yet.</div>
+              <div className="empty-state">No spots marked as normal for this site yet.</div>
             ) : (
               memories.map((m) => (
                 <div
@@ -314,15 +317,20 @@ export function SiteConfigView({
                   style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}
                 >
                   <div>
-                    <div className="mono" style={{ fontSize: 12.5, color: "var(--coral-text)", fontWeight: 600 }}>
-                      {m.zone_id} · Silenced {m.hit_count} time(s)
+                    <div style={{ fontSize: 13.5, fontWeight: 700 }}>
+                      {m.zone_id.replace(/_/g, " ")}
                     </div>
-                    <div style={{ fontSize: 14, marginTop: 2 }}>{m.operator_note}</div>
-                    <div className="mono" style={{ fontSize: 12, color: "var(--subtext)", marginTop: 2 }}>
-                      ({m.lat}, {m.lon}) · {m.expires_at ? `Expires ${m.expires_at}` : "Permanent"}
+                    <div style={{ fontSize: 13.5, marginTop: 2 }}>{m.operator_note}</div>
+                    <div style={{ fontSize: 12, color: "var(--subtext)", marginTop: 2 }}>
+                      Ignored {m.hit_count} repeat alert(s) · {m.expires_at ? "Temporary" : "Always active"}
                     </div>
                   </div>
-                  <button type="button" className="btn btn-sm" onClick={() => onDeleteMemory(m.memory_id)}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    aria-label="Remove normal spot"
+                    onClick={() => onDeleteMemory(m.memory_id)}
+                  >
                     <Trash2 size={14} />
                   </button>
                 </div>

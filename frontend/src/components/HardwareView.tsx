@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Activity, Cpu, Terminal, Webhook } from "lucide-react";
+import { Bell, Cpu } from "lucide-react";
+import { humanVerdict } from "../humanize";
 import type { FleetConfig, FleetStatus, SystemFsmStatus } from "../types";
 
 interface HardwareViewProps {
@@ -7,6 +8,11 @@ interface HardwareViewProps {
   vmsEvents: Array<Record<string, any>>;
   systemFsm: SystemFsmStatus | null;
   onSaveConfig: (cfg: FleetConfig) => Promise<void>;
+}
+
+function readableEventName(eventType: string): string {
+  const code = eventType.replace("drone.mission.", "").toUpperCase();
+  return humanVerdict(code).label;
 }
 
 export function HardwareView({ fleetStatus, vmsEvents, systemFsm, onSaveConfig }: HardwareViewProps) {
@@ -31,71 +37,89 @@ export function HardwareView({ fleetStatus, vmsEvents, systemFsm, onSaveConfig }
     setLiveVidUrl(fleetStatus.config.live_video_url || "");
   }, [fleetStatus.config]);
 
+  const isSim = adapter === "digital_twin";
+  const isConnected = Boolean(fleetStatus.adapter_status.connected);
+
   return (
-    <div className="two-col">
-      <div className="stack">
+    <div className="stack">
+      <div className="two-col">
+        {/* Card 1: Drone & Camera Connection */}
         <div className="panel">
           <div className="panel-head">
             <span className="panel-title">
-              <Cpu size={17} color="var(--accent)" /> Drone Hardware &amp; ROS 2 HAL
+              <Cpu size={17} color="var(--accent)" /> Drone &amp; Camera Connection
             </span>
-            <span className={`badge ${fleetStatus.adapter_status.connected ? "badge-suppressed" : "badge-abort"}`}>
-              {Boolean(fleetStatus.adapter_status.connected) ? "Connected" : "Offline"}
+            <span className={`badge ${isConnected ? "badge-suppressed" : "badge-abort"}`}>
+              {isSim ? "Simulator Ready" : isConnected ? "Connected" : "Offline"}
             </span>
           </div>
           <div className="panel-body">
             <div className="field">
-              <label>Flight Controller Adapter</label>
+              <label>How do you want to fly?</label>
               <select
                 value={adapter}
                 onChange={(e) => setAdapter(e.target.value as FleetConfig["drone_adapter"])}
               >
-                <option value="digital_twin">Digital Twin Simulator (Built-in Physics)</option>
-                <option value="mavlink">MAVLink v2 (UDP / TCP / Serial — PX4 / ArduPilot)</option>
-                <option value="ros2_bridge">ROS 2 Bridge (rosbridge WebSocket + MAVROS2)</option>
-                <option value="http_companion">HTTP Companion Bridge (HMAC-Signed Edge Gateway)</option>
+                <option value="digital_twin">Practice Simulator (Built-in)</option>
+                <option value="mavlink">Real Drone (MAVLink Radio / Cable)</option>
+                <option value="ros2_bridge">ROS 2 Companion Computer</option>
+                <option value="http_companion">Custom Edge Gateway</option>
               </select>
             </div>
-            <div className="row-2">
-              <div className="field">
-                <label>MAVLink v2 Transport URI (udp: / tcp: / serial:)</label>
-                <input
-                  placeholder="udp:0.0.0.0:14540 | tcp:127.0.0.1:5760 | serial:COM3:115200"
-                  value={mavUri}
-                  onChange={(e) => setMavUri(e.target.value)}
-                />
+
+            {isSim && (
+              <div className="gcard-tip" style={{ marginBottom: 14 }}>
+                Using the built-in practice simulator. Switch above whenever you want to connect physical hardware.
               </div>
-              <div className="field">
-                <label>MAVLink v2 SHA-256 Signing Secret (Optional)</label>
-                <input
-                  type="password"
-                  placeholder="Shared secret for RF packet signing"
-                  value={mavSecret}
-                  onChange={(e) => setMavSecret(e.target.value)}
-                />
+            )}
+
+            {adapter === "mavlink" && (
+              <div className="row-2">
+                <div className="field">
+                  <label>Drone address (UDP, TCP, or Serial)</label>
+                  <input
+                    placeholder="udp:0.0.0.0:14540 | tcp:127.0.0.1:5760 | serial:COM3:115200"
+                    value={mavUri}
+                    onChange={(e) => setMavUri(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label>Security key (optional)</label>
+                  <input
+                    type="password"
+                    placeholder="Shared secret for signed commands"
+                    value={mavSecret}
+                    onChange={(e) => setMavSecret(e.target.value)}
+                  />
+                </div>
               </div>
-            </div>
-            <div className="row-2">
+            )}
+
+            {adapter === "ros2_bridge" && (
               <div className="field">
-                <label>ROS 2 Bridge WebSocket URL</label>
+                <label>ROS 2 bridge address</label>
                 <input
                   placeholder="ws://127.0.0.1:9090"
                   value={ros2Url}
                   onChange={(e) => setRos2Url(e.target.value)}
                 />
               </div>
+            )}
+
+            {adapter === "http_companion" && (
               <div className="field">
-                <label>HTTP Companion Bridge URL</label>
+                <label>Edge gateway URL</label>
                 <input
                   placeholder="http://192.168.1.50:9000"
                   value={compUrl}
                   onChange={(e) => setCompUrl(e.target.value)}
                 />
               </div>
-            </div>
+            )}
+
             <div className="row-2">
               <div className="field">
-                <label>Live Camera Snapshot URL (http:// or rtsp://)</label>
+                <label>Camera photo link (optional)</label>
                 <input
                   placeholder="http://192.168.1.51/snapshot.jpg"
                   value={camUrl}
@@ -103,7 +127,7 @@ export function HardwareView({ fleetStatus, vmsEvents, systemFsm, onSaveConfig }
                 />
               </div>
               <div className="field">
-                <label>Live Video Stream URL (MJPEG / WebRTC HTTP)</label>
+                <label>Live video stream link (optional)</label>
                 <input
                   placeholder="http://192.168.1.51:8889/cam"
                   value={liveVidUrl}
@@ -111,6 +135,7 @@ export function HardwareView({ fleetStatus, vmsEvents, systemFsm, onSaveConfig }
                 />
               </div>
             </div>
+
             <button
               type="button"
               className="btn btn-primary"
@@ -133,7 +158,7 @@ export function HardwareView({ fleetStatus, vmsEvents, systemFsm, onSaveConfig }
                 }
               }}
             >
-              {saving ? "Applying..." : "Save Connection Settings"}
+              {saving ? "Saving..." : "Save Connection"}
             </button>
 
             <div
@@ -142,102 +167,41 @@ export function HardwareView({ fleetStatus, vmsEvents, systemFsm, onSaveConfig }
                 marginTop: 14,
                 borderColor: "var(--coral)",
                 background: "var(--warning-soft, rgba(245, 158, 11, 0.08))",
-                fontSize: 12.5,
+                fontSize: 13,
               }}
             >
-              <strong>Hardware Safety Notice:</strong> Software C2 E-STOP triggers <code>MAV_CMD_NAV_RETURN_TO_LAUNCH</code> over
-              the telemetry link. Real outdoor BVLOS flights still require an independent RF Flight Termination System (FTS),
-              RTK base + visual dock precision landing, physical dock canopy/charger interlocks, and onboard Sense-and-Avoid.
+              <strong>Real-World Safety Reminder:</strong> Clicking <em>Stop Drone</em> tells the aircraft to return home over its
+              main radio link. Real outdoor flights still require an independent emergency shutoff switch/parachute, a precision landing
+              target on the box, dock lid/charger safety sensors, and onboard obstacle avoidance.
             </div>
-
-            <details style={{ marginTop: 14 }}>
-              <summary style={{ cursor: "pointer", fontSize: 13, color: "var(--subtext)" }}>
-                View Raw Adapter Diagnostics
-              </summary>
-              <pre>{JSON.stringify(fleetStatus.adapter_status, null, 2)}</pre>
-            </details>
           </div>
         </div>
 
+        {/* Card 2: Notifications Sent to Security Team */}
         <div className="panel">
           <div className="panel-head">
             <span className="panel-title">
-              <Activity size={17} color="var(--accent)" /> Aircraft FSM &amp; EventBus Telemetry
-            </span>
-            {systemFsm && (
-              <span className="badge badge-info mono">FSM: {systemFsm.fsm.state}</span>
-            )}
-          </div>
-          <div className="panel-body">
-            {systemFsm ? (
-              <div className="stack">
-                <div className="telemetry-grid" style={{ margin: 0 }}>
-                  <div className="metric-cell">
-                    <div className="metric-k">Aircraft State</div>
-                    <div className="metric-v">{systemFsm.fsm.state}</div>
-                    <div className="metric-sub">
-                      {systemFsm.fsm.estop_active ? "E-STOP Latched" : "Ready"}
-                    </div>
-                  </div>
-                  <div className="metric-cell">
-                    <div className="metric-k">FSM Transitions</div>
-                    <div className="metric-v">{systemFsm.fsm.transition_count}</div>
-                    <div className="metric-sub">Deterministic guard</div>
-                  </div>
-                  <div className="metric-cell">
-                    <div className="metric-k">Bus Messages</div>
-                    <div className="metric-v">{systemFsm.event_bus.total_published}</div>
-                    <div className="metric-sub">Typed pub/sub</div>
-                  </div>
-                  <div className="metric-cell">
-                    <div className="metric-k">VLM Engine</div>
-                    <div className="metric-v" style={{ fontSize: 13 }}>
-                      {fleetStatus.vlm_provider.split(" ")[0]}
-                    </div>
-                    <div className="metric-sub">{fleetStatus.vlm_provider}</div>
-                  </div>
-                </div>
-                <details>
-                  <summary style={{ cursor: "pointer", fontSize: 13, color: "var(--subtext)" }}>
-                    Inspect EventBus Topic Counts &amp; FSM History
-                  </summary>
-                  <pre>{JSON.stringify(systemFsm, null, 2)}</pre>
-                </details>
-              </div>
-            ) : (
-              <div className="empty-state">Loading FSM &amp; EventBus status...</div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div className="stack">
-        <div className="panel">
-          <div className="panel-head">
-            <span className="panel-title">
-              <Webhook size={17} color="var(--accent)" /> Outbound Signed Alert Webhooks ({vmsEvents.length})
+              <Bell size={17} color="var(--accent)" /> Alerts Sent ({vmsEvents.length})
             </span>
           </div>
           <div className="panel-body stack">
             {vmsEvents.length === 0 ? (
-              <div className="empty-state">No alert webhooks sent yet.</div>
+              <div className="empty-state">No external alerts sent yet.</div>
             ) : (
-              vmsEvents.slice(0, 10).map((ev) => (
+              vmsEvents.slice(0, 8).map((ev) => (
                 <div key={ev.delivery_id} className="card">
                   <div
                     style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}
                   >
-                    <span className="badge badge-suppressed">HTTP {ev.status_code}</span>
-                    <span className="mono" style={{ fontSize: 12, color: "var(--subtext)" }}>
-                      {ev.event_type}
-                    </span>
+                    <strong style={{ fontSize: 14 }}>{readableEventName(String(ev.event_type))}</strong>
+                    <span className="badge badge-suppressed">Delivered</span>
                   </div>
-                  <div className="mono" style={{ fontSize: 12, color: "var(--subtext)", marginTop: 6 }}>
-                    HMAC-SHA256: {String(ev.signature_sha256).slice(0, 28)}...
+                  <div style={{ fontSize: 12.5, color: "var(--subtext)", marginTop: 4 }}>
+                    {ev.timestamp ? new Date(String(ev.timestamp)).toLocaleString() : "Sent to alert system"}
                   </div>
                   <details>
                     <summary style={{ cursor: "pointer", fontSize: 12.5, color: "var(--subtext)", marginTop: 6 }}>
-                      Inspect Signed Payload
+                      Technical details
                     </summary>
                     <pre>{JSON.stringify(ev.payload, null, 2)}</pre>
                   </details>
@@ -246,28 +210,21 @@ export function HardwareView({ fleetStatus, vmsEvents, systemFsm, onSaveConfig }
             )}
           </div>
         </div>
+      </div>
 
-        <div className="panel">
-          <div className="panel-head">
-            <span className="panel-title">
-              <Terminal size={17} color="var(--accent)" /> ROS 2, CLI &amp; MCP Commands
-            </span>
+      {/* Collapsed Engineer Section */}
+      <details className="card">
+        <summary style={{ cursor: "pointer", fontWeight: 700, fontSize: 13.5, color: "var(--subtext)" }}>
+          For Engineers (Advanced Diagnostics &amp; Commands)
+        </summary>
+        <div className="two-col" style={{ marginTop: 14 }}>
+          <div className="stack">
+            <div style={{ fontWeight: 700, fontSize: 13 }}>Adapter &amp; State Telemetry</div>
+            <pre>{JSON.stringify({ adapter: fleetStatus.adapter_status, fsm: systemFsm }, null, 2)}</pre>
           </div>
-          <div className="panel-body">
-            <p style={{ fontSize: 13.5, color: "var(--subtext)", marginBottom: 10 }}>
-              Run the ROS 2 companion node, verify the cryptographic ledger, or export mission paths:
-            </p>
-            <pre
-              className="mono"
-              style={{
-                background: "var(--elevated)",
-                padding: 12,
-                borderRadius: 10,
-                border: "1px solid var(--border)",
-                fontSize: 12.5,
-                overflowX: "auto",
-              }}
-            >
+          <div className="stack">
+            <div style={{ fontWeight: 700, fontSize: 13 }}>ROS 2 &amp; CLI Tools</div>
+            <pre>
 {`ros2 run drone_ops_ros2_bridge drone_ops_bridge
 drone-ops export-plan <MISSION_ID> --format ros2
 drone-ops verify-audit
@@ -275,7 +232,7 @@ drone-ops mcp`}
             </pre>
           </div>
         </div>
-      </div>
+      </details>
     </div>
   );
 }

@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { CheckCircle2, Download, ShieldAlert, ShieldCheck } from "lucide-react";
+import { humanVerdict } from "../humanize";
 import type { AuditVerification, LedgerEntry, MissionRecord } from "../types";
-import { badgeClass, humanVerdictLabel } from "./MissionInspector";
+import { badgeClass } from "./MissionInspector";
 
 interface AuditViewProps {
   verification: AuditVerification | null;
@@ -28,7 +29,7 @@ export function AuditView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `droneops_audit_report_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `droneops_flight_records_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -38,7 +39,7 @@ export function AuditView({
       <div className="panel">
         <div className="panel-head">
           <span className="panel-title">
-            <ShieldCheck size={17} color="var(--accent)" /> Tamper-Evident Append-Only Audit Ledger
+            <ShieldCheck size={17} color="var(--accent)" /> Safety &amp; Flight Records
           </span>
           <div style={{ display: "flex", gap: 10 }}>
             <button
@@ -54,10 +55,10 @@ export function AuditView({
                 }
               }}
             >
-              {checking ? "Verifying..." : "Verify Entire Hash Chain"}
+              {checking ? "Checking..." : "Check All Records"}
             </button>
             <button type="button" className="btn btn-sm" onClick={exportReport}>
-              <Download size={14} /> Export JSON Report
+              <Download size={14} /> Download Report
             </button>
           </div>
         </div>
@@ -80,72 +81,34 @@ export function AuditView({
               )}
               <div>
                 <div style={{ fontWeight: 700, fontSize: 15 }}>
-                  {verification.valid ? "Cryptographic Chain Intact" : "Tampering Detected"} ·{" "}
-                  {verification.checked_missions} mission(s) · {verification.checked_ledger_entries ?? ledgerEntries.length} ledger block(s)
+                  {verification.valid
+                    ? "All records verified — nothing has been altered"
+                    : "Record mismatch found"}
                 </div>
-                <div className="mono" style={{ fontSize: 12.5, color: "var(--subtext)", marginTop: 2 }}>
-                  {verification.details}
+                <div style={{ fontSize: 13, color: "var(--subtext)", marginTop: 2 }}>
+                  {verification.checked_missions} past flight(s) checked safely.
                 </div>
               </div>
             </div>
           ) : (
             <div className="empty-state">
-              Click Verify Entire Hash Chain to confirm every flight record and ledger block from GENESIS.
+              Click Check All Records to confirm every flight log is intact.
             </div>
           )}
         </div>
       </div>
 
-      <div className="two-col">
-        <div className="panel">
-          <div className="panel-head">
-            <span className="panel-title">Append-Only Ledger Blocks ({ledgerEntries.length})</span>
-          </div>
-          <div className="panel-body stack">
-            {ledgerEntries.length === 0 ? (
-              <div className="empty-state">No ledger blocks recorded yet.</div>
-            ) : (
-              ledgerEntries.slice(0, 25).map((blk) => (
-                <div key={blk.entry_id} className="card">
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      flexWrap: "wrap",
-                      gap: 8,
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <span className="badge badge-info mono">#{blk.seq} {blk.entry_type}</span>
-                      {blk.mission_id && (
-                        <span className="mono" style={{ fontSize: 12, color: "var(--subtext)" }}>
-                          {blk.mission_id}
-                        </span>
-                      )}
-                    </div>
-                    <span className="mono" style={{ fontSize: 11.5, color: "var(--subtext)" }}>
-                      {blk.actor}
-                    </span>
-                  </div>
-                  <div className="mono" style={{ fontSize: 11.5, color: "var(--subtext)", marginTop: 6 }}>
-                    prev={blk.prev_hash.slice(0, 14)} → hash={blk.entry_hash.slice(0, 24)}...
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
+      <div className="panel">
+        <div className="panel-head">
+          <span className="panel-title">Past Flights ({missions.length})</span>
         </div>
-
-        <div className="panel">
-          <div className="panel-head">
-            <span className="panel-title">Recorded Missions ({missions.length})</span>
-          </div>
-          <div className="panel-body stack">
-            {missions.length === 0 ? (
-              <div className="empty-state">No flights recorded yet.</div>
-            ) : (
-              missions.map((m) => (
+        <div className="panel-body stack">
+          {missions.length === 0 ? (
+            <div className="empty-state">No flights recorded yet.</div>
+          ) : (
+            missions.map((m) => {
+              const v = humanVerdict(m.final_verdict);
+              return (
                 <div key={m.mission_id} className="card">
                   <div
                     style={{
@@ -157,27 +120,47 @@ export function AuditView({
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                      <span className={badgeClass(m.final_verdict)}>
-                        {humanVerdictLabel(m.final_verdict)}
-                      </span>
-                      <strong style={{ fontSize: 14 }}>{m.alarm.zone_id}</strong>
-                      <span className="mono" style={{ fontSize: 12, color: "var(--subtext)" }}>
-                        {m.mission_id}
-                      </span>
+                      <span className={badgeClass(m.final_verdict)}>{v.label}</span>
+                      <strong style={{ fontSize: 14 }}>
+                        {m.alarm.zone_id.replace(/_/g, " ")}
+                      </strong>
                     </div>
-                    <span className="mono" style={{ fontSize: 11.5, color: "var(--subtext)" }}>
-                      {m.created_at}
+                    <span style={{ fontSize: 12.5, color: "var(--subtext)" }}>
+                      {new Date(m.created_at).toLocaleString()}
                     </span>
                   </div>
-                  <div className="mono" style={{ fontSize: 11.5, color: "var(--subtext)", marginTop: 6 }}>
-                    prev={m.prev_audit_sha256.slice(0, 16)} → seal={m.audit_sha256.slice(0, 24)}...
+                  <div style={{ fontSize: 13, color: "var(--subtext)", marginTop: 6 }}>
+                    Battery left: {m.telemetry.battery_pct}% · Wind: {m.telemetry.wind_kmh} km/h
                   </div>
                 </div>
-              ))
-            )}
-          </div>
+              );
+            })
+          )}
         </div>
       </div>
+
+      <details className="card">
+        <summary style={{ cursor: "pointer", fontWeight: 700, fontSize: 13.5, color: "var(--subtext)" }}>
+          Technical integrity details (for auditors)
+        </summary>
+        <div className="stack" style={{ marginTop: 12 }}>
+          {verification && (
+            <div className="mono" style={{ fontSize: 12, color: "var(--subtext)" }}>
+              {verification.details}
+            </div>
+          )}
+          {ledgerEntries.slice(0, 20).map((blk) => (
+            <div key={blk.entry_id} className="card">
+              <div className="mono" style={{ fontSize: 12 }}>
+                #{blk.seq} {blk.entry_type} · {blk.actor}
+              </div>
+              <div className="mono" style={{ fontSize: 11.5, color: "var(--subtext)", marginTop: 4 }}>
+                prev={blk.prev_hash.slice(0, 14)} → hash={blk.entry_hash.slice(0, 24)}...
+              </div>
+            </div>
+          ))}
+        </div>
+      </details>
     </div>
   );
 }
