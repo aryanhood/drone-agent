@@ -9,20 +9,78 @@
 
 ---
 
-## What It Does (In Plain English)
+## Start Using It Today (30 Seconds)
 
-Large industrial sites (solar farms, refineries, ports, warehouses) get perimeter and sensor alarms at all hours — often triggered by wind, steam, wildlife, or bright glare. Instead of driving across the site at 2 AM, an operator opens one clean map screen, taps the alert (or clicks anywhere on the map), checks that the weather and battery are safe, and sends a docked drone to take a clear look in seconds.
+```powershell
+# 1. Create and activate Python 3.12 environment
+python -m venv .venv
+.\.venv\Scripts\activate
 
-All safety rules and navigation calculations run quietly underneath, just like a modern map app. You always know **what needs attention**, **what is safe**, **where the drone is**, and **what to do next**.
+# 2. Install and start
+pip install -e ".[dev]"
+drone-ops serve
+```
+
+Then open **http://127.0.0.1:8080** in your browser. It opens straight to your site map in built-in practice mode (`Ready → Check → Flying → Review`, plus an always-visible red **Stop Drone** button).
 
 ---
 
-## How It Works (4 Simple Steps)
+## Physical AI: First Principles
 
-1. **See what needs attention** — Open directly onto a full-screen map of your site showing the drone dock, off-limits areas, and a short list of incoming alerts (`Ready in dock · Battery 84% · Wind calm`).
-2. **Check safety before takeoff** — Click an alert or tap anywhere on the map to preview the safe route and three clear checks: **Weather**, **Battery**, and **Flight path**.
-3. **Watch the flight calmly** — Follow the drone moving along the path with a clear 4-step progress strip (`Taking off → Flying there → Checking view → Returning home`) and an always-visible red **Stop Drone** button.
-4. **Review & decide** — View the photo with a plain one-sentence explanation. If bright glare blocks the shot, the drone drops lower and switches to its heat camera. If it is routine site work, tap **Mark as Normal Here** so repeat false alarms stay quiet.
+Physical AI is never "just software" or "just an AI model." In the real world, it is always three things working together:
+
+1. **The Hardware (The Physical Body)** — what senses the world and physically moves through the air.
+2. **The Software (The Decision Brain)** — what checks safety rules, plans routes, and understands photos.
+3. **The Integration** — how body and brain talk over reliable links, enforce hard limits, and verify every command.
+
+---
+
+## 1. The Hardware (The Physical Body)
+
+A real autonomous security drone needs five physical parts:
+
+1. **Airframe, Motors & 6S Battery** — lifts the drone, fights wind, and supplies power. Battery voltage drops under heavy load and cold weather, so safe systems monitor individual cell voltage and battery temperature, not just a rough percentage.
+2. **Flight Controller (The Reflex Brain)** — a dedicated real-time board (such as `Pixhawk 6X` or `Cube Orange` running `PX4` or `ArduPilot`). It keeps the drone balanced hundreds of times per second and runs hardware Return-to-Home if radio or software ever drops out. *Python never replaces this board.*
+3. **Camera + Stabilized Gimbal** — a dual daylight + thermal (heat) camera on a motorized stabilizer, exposed as a network photo or video stream (`HTTP` snapshot or `RTSP` feed).
+4. **Radio Link + Independent Human RC Safety Controller** — a telemetry link (`MAVLink` radio, LTE, or USB) between the drone and this software, **plus** a separate physical hand controller held by a human who can override everything in an instant.
+5. **Optional Onboard Mini-Computer** — a small Linux computer (`Jetson` or `Raspberry Pi`) mounted on the aircraft when running local `ROS 2`, onboard video encoding, or obstacle sensing directly on the drone.
+
+---
+
+## 2. The Software (The Decision Brain — DroneOps X2)
+
+DroneOps X2 handles four calm, plain-English jobs on top of the hardware:
+
+1. **Safety Gate (Deterministic, Not AI Guesswork)** — automatically blocks takeoff if GPS fix is weak, inertial sensors or vibrations are unhealthy, battery cells are low or hot, wind exceeds safe margins, or altitude references disagree.
+2. **Safe Route Planner** — routes the drone around off-limits areas, factors wind speed and direction into battery reserves, and uploads hard boundary fences directly into the Flight Controller hardware.
+3. **Vision & Glare Recovery** — examines the captured photo and explains what it sees in one plain sentence. If bright glare blinds the daylight camera, the drone drops lower and switches to its heat camera. Operators can tap **Mark as Normal Here** so routine site activity stops triggering false alarms.
+4. **Map-First Operator Screen** — a Google Maps-simple control screen (`Ready → Check → Flying → Review`) with `Map / Satellite / 3D` views, slide-over `☰ Menu` pages, and a red **Stop Drone** button.
+
+---
+
+## 3. Integration: From Practice Today to a Real Drone
+
+Move forward one safe stage at a time:
+
+| Stage | What Runs | How to Connect (`.env`) | Purpose |
+| :--- | :--- | :--- | :--- |
+| **1. Practice Simulator** | Built-in digital twin (zero hardware) | `DRONE_ADAPTER=digital_twin` *(default)* | Learn the map, alerts, safety blocks, glare recovery, and review today on any laptop. |
+| **2. Real Flight Physics** | `PX4 + Gazebo` simulator | `DRONE_ADAPTER=mavlink`<br/>`MAVLINK_URI=udp:0.0.0.0:14540` | Test real mission upload, hardware fences, arming checks, and closed-loop arrival with zero physical risk. |
+| **3. Real Physical Drone** | Real Flight Controller + live camera *(bench test, propellers off first)* | `MAVLINK_URI=serial:COM3:115200` *(or radio `udp:...`)*<br/>`MAVLINK_SIGNING_SECRET=...`<br/>`CAMERA_SNAPSHOT_URL=...` | Connect to live avionics and camera streams. Live mode fails closed — it refuses to substitute fake frames if the camera is offline. |
+
+---
+
+## 4. How Everything Works Together (`Sense → Think → Act → Verify`)
+
+Every flight runs through one continuous physical loop:
+
+1. **Sense** — The Flight Controller streams real GPS fix, battery cell voltage and temperature, vibration, sensor health, and camera frames.
+2. **Think** — DroneOps X2 checks every safety rule, plans a safe path around restricted zones, and presents a clear Go / Hold screen.
+3. **Act** — You approve the flight; DroneOps X2 uploads the route and hardware geofences and commands takeoff over verified acknowledgments while the Flight Controller stabilizes the motors.
+4. **Verify** — DroneOps X2 waits for real arrival confirmation, captures the live photo (or recovers with the heat camera on glare), seals a tamper-proof audit record, and confirms safe landing back at dock.
+
+> **Golden Rule Before Your First Outdoor Flight:** Never skip stages:  
+> **1. Built-in Simulator** → **2. PX4 + Gazebo** → **3. Real Drone on Bench (PROPELLERS REMOVED)** → **4. Open Field with a human holding the physical RC override**.
 
 ---
 
@@ -51,22 +109,6 @@ We are transparent about what runs in software today versus what physical equipm
 
 * **Ready in software today:** Closed-loop drone communication over standard radio/cable links (`MAVLink v2` and `ROS 2`), built-in weather/battery/GPS/sensor safety blocks before takeoff, optical glare & heat-camera recovery, and a built-in practice simulator.
 * **Physical equipment still required outside this software for unsupervised outdoor operations:** A separate physical emergency shutoff / parachute radio link, a high-precision dock landing beacon (RTK + visual tag), dock lid/charger hardware switches, onboard obstacle radar/LiDAR, and local aviation site approvals.
-
----
-
-## Run It Yourself (60 Seconds)
-
-```powershell
-# 1. Create and activate Python 3.12 environment
-python -m venv .venv
-.\.venv\Scripts\activate
-
-# 2. Install and start
-pip install -e ".[dev]"
-drone-ops serve
-```
-
-Then open **http://127.0.0.1:8080** in your browser.
 
 ---
 
