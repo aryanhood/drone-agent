@@ -28,6 +28,7 @@ from drone_ops.agents.incident_agent import append_ledger_block, ask_log_debugge
 from drone_ops.agents.orchestrator import MissionOrchestrator
 from drone_ops.config import Settings
 from drone_ops.core.auth import MetricsRegistry, RbacGuard
+from drone_ops.flight.dynamic_envelope import evaluate_dynamic_envelope
 from drone_ops.flight.exporters import (
     export_geojson,
     export_mavlink_waypoints,
@@ -40,6 +41,7 @@ from drone_ops.models import (
     AuditVerification,
     DebugAnswer,
     DebugQueryRequest,
+    DynamicEnvelopeRequest,
     FeedbackRequest,
     FleetConfig,
     FleetStatus,
@@ -47,6 +49,7 @@ from drone_ops.models import (
     MemoryEntry,
     MissionRecord,
     NoFlyZone,
+    PerceptionEnvelope,
     SiteProfile,
 )
 from drone_ops.simulator.assets import ensure_sample_frames
@@ -307,6 +310,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             site_id=body.site_id,
             wind_kmh=body.wind_kmh,
             battery_pct=body.battery_pct,
+        )
+
+    @app.post("/api/v1/envelope/evaluate", response_model=PerceptionEnvelope)
+    def evaluate_envelope(body: DynamicEnvelopeRequest, request: Request) -> PerceptionEnvelope:
+        _require(request, "viewer")
+        _, _, orch, _ = _ctx(request)
+        site = orch.get_active_site(body.site_id)
+        return evaluate_dynamic_envelope(
+            site=site,
+            drone_lat=body.drone_lat,
+            drone_lon=body.drone_lon,
+            drone_alt_m=body.drone_alt_m,
+            drone_heading_deg=body.drone_heading_deg,
+            drone_vx_mps=body.drone_vx_mps,
+            drone_vy_mps=body.drone_vy_mps,
+            drone_vz_mps=body.drone_vz_mps,
+            battery_pct=body.battery_pct,
+            obstacles=body.obstacles,
+            half_width_m=body.half_width_m,
+            half_height_m=body.half_height_m,
         )
 
     @app.post("/api/v1/flinks/alarm", response_model=MissionRecord)

@@ -114,7 +114,10 @@ export function SpatialAirspaceView({
   }, [previewPlan]);
 
   useEffect(() => {
-    setScrubIdx(null);
+    const avoidIdx = (activeMission?.telemetry_history ?? []).findIndex(
+      (snap) => snap.perception_envelope?.status === "AVOIDING",
+    );
+    setScrubIdx(avoidIdx >= 0 ? avoidIdx : null);
     setPlaying(false);
   }, [activeMission?.mission_id]);
 
@@ -538,6 +541,113 @@ export function SpatialAirspaceView({
             )}
           </g>
 
+          {/* Moving 4D Perception Safety Square & Dynamic Obstacle Tracks */}
+          {droneTel?.perception_envelope && droneTel.perception_envelope.corners.length === 4 && (() => {
+            const env = droneTel.perception_envelope;
+            const envColors =
+              env.status === "AVOIDING"
+                ? { stroke: "#ef4444", fill: "rgba(239, 68, 68, 0.16)", labelBg: "#b91c1c" }
+                : env.status === "TRACKING"
+                ? { stroke: "#f59e0b", fill: "rgba(245, 158, 11, 0.14)", labelBg: "#b45309" }
+                : { stroke: "#10b981", fill: "rgba(16, 185, 129, 0.11)", labelBg: "#047857" };
+            const cornerPts = env.corners.map((c) => project2D(c.lat, c.lon));
+            const topCorner = cornerPts.reduce((a, b) => (b[1] < a[1] ? b : a), cornerPts[0]);
+            const boxLabel =
+              env.status === "AVOIDING"
+                ? "40m Envelope · AVOIDING"
+                : env.status === "TRACKING"
+                ? "40m Envelope · TRACKING"
+                : "40m DAA Envelope";
+            return (
+              <g>
+                <polygon
+                  points={cornerPts.map((p) => p.join(",")).join(" ")}
+                  fill={envColors.fill}
+                  stroke={envColors.stroke}
+                  strokeWidth="2.2"
+                  strokeDasharray="6 3"
+                />
+                <g transform={`translate(${topCorner[0]}, ${topCorner[1] - 12})`}>
+                  <rect
+                    x={-68}
+                    y={-9}
+                    width={136}
+                    height={18}
+                    rx={9}
+                    fill={envColors.labelBg}
+                    opacity="0.92"
+                  />
+                  <text x={0} y={3.5} textAnchor="middle" fill="#ffffff" fontSize="10" fontWeight="700">
+                    {boxLabel}
+                  </text>
+                </g>
+
+                {env.tracks.map((trk, idx) => {
+                  const [ox, oy] = project2D(trk.lat, trk.lon);
+                  const trkColor =
+                    trk.threat_level === "CRITICAL"
+                      ? "#ef4444"
+                      : trk.threat_level === "WARNING"
+                      ? "#f59e0b"
+                      : "#38bdf8";
+                  const predPt =
+                    trk.predicted_lat !== null && trk.predicted_lon !== null
+                      ? project2D(trk.predicted_lat, trk.predicted_lon)
+                      : null;
+                  const tagText = trk.ttc_s !== null ? `${trk.label} · TTC ${trk.ttc_s.toFixed(1)}s` : trk.label;
+                  const tagW = Math.min(220, Math.max(96, tagText.length * 6.2 + 16));
+                  const labelY = idx % 2 === 0 ? oy + 19 : oy - 19;
+                  return (
+                    <g key={trk.track_id}>
+                      {predPt && (
+                        <line
+                          x1={ox}
+                          y1={oy}
+                          x2={predPt[0]}
+                          y2={predPt[1]}
+                          stroke={trkColor}
+                          strokeWidth="2"
+                          strokeDasharray="4 3"
+                        />
+                      )}
+                      {predPt && (
+                        <circle
+                          cx={predPt[0]}
+                          cy={predPt[1]}
+                          r="3.5"
+                          fill="none"
+                          stroke={trkColor}
+                          strokeWidth="1.6"
+                        />
+                      )}
+                      <polygon
+                        points={`${ox},${oy - 7} ${ox + 7},${oy} ${ox},${oy + 7} ${ox - 7},${oy}`}
+                        fill={trkColor}
+                        stroke="#ffffff"
+                        strokeWidth="1.8"
+                      />
+                      <g transform={`translate(${ox}, ${labelY})`}>
+                        <rect
+                          x={-tagW / 2}
+                          y={-8}
+                          width={tagW}
+                          height={16}
+                          rx={8}
+                          fill="rgba(15, 23, 42, 0.88)"
+                          stroke={trkColor}
+                          strokeWidth="1"
+                        />
+                        <text x={0} y={3} textAnchor="middle" fill="#f8fafc" fontSize="9.5" fontWeight="600">
+                          {tagText}
+                        </text>
+                      </g>
+                    </g>
+                  );
+                })}
+              </g>
+            );
+          })()}
+
           {/* Live / Replayed Drone Marker */}
           {droneTel && (
             <g transform={`translate(${dronePt[0]}, ${dronePt[1]}) rotate(${droneTel.heading_deg || 0})`}>
@@ -724,6 +834,62 @@ export function SpatialAirspaceView({
                       />
                     </>
                   )}
+                  {droneTel.perception_envelope && droneTel.perception_envelope.corners.length === 4 && (() => {
+                    const env3d = droneTel.perception_envelope;
+                    const envStroke =
+                      env3d.status === "AVOIDING"
+                        ? "#ef4444"
+                        : env3d.status === "TRACKING"
+                        ? "#f59e0b"
+                        : "#10b981";
+                    const envFill =
+                      env3d.status === "AVOIDING"
+                        ? "rgba(239, 68, 68, 0.16)"
+                        : env3d.status === "TRACKING"
+                        ? "rgba(245, 158, 11, 0.14)"
+                        : "rgba(16, 185, 129, 0.12)";
+                    const pts3d = env3d.corners.map((c) => projectGeo3D(c.lat, c.lon, droneTel.altitude_m));
+                    return (
+                      <g>
+                        <polygon
+                          points={pts3d.map((p) => `${p.x},${p.y}`).join(" ")}
+                          fill={envFill}
+                          stroke={envStroke}
+                          strokeWidth="2"
+                          strokeDasharray="5 3"
+                        />
+                        {env3d.tracks.map((trk) => {
+                          const tp = projectGeo3D(trk.lat, trk.lon, trk.alt_m);
+                          const pp =
+                            trk.predicted_lat !== null && trk.predicted_lon !== null && trk.predicted_alt_m !== null
+                              ? projectGeo3D(trk.predicted_lat, trk.predicted_lon, trk.predicted_alt_m)
+                              : null;
+                          const tc = trk.threat_level === "CRITICAL" ? "#ef4444" : "#f59e0b";
+                          return (
+                            <g key={`3d-${trk.track_id}`}>
+                              {pp && (
+                                <line
+                                  x1={tp.x}
+                                  y1={tp.y}
+                                  x2={pp.x}
+                                  y2={pp.y}
+                                  stroke={tc}
+                                  strokeWidth="2"
+                                  strokeDasharray="4 3"
+                                />
+                              )}
+                              <polygon
+                                points={`${tp.x},${tp.y - 6} ${tp.x + 6},${tp.y} ${tp.x},${tp.y + 6} ${tp.x - 6},${tp.y}`}
+                                fill={tc}
+                                stroke="#ffffff"
+                                strokeWidth="1.5"
+                              />
+                            </g>
+                          );
+                        })}
+                      </g>
+                    );
+                  })()}
                   <circle cx={airPt.x} cy={airPt.y} r="7" fill="#38bdf8" stroke="#f8fafc" strokeWidth="2" />
                 </g>
               );
@@ -754,7 +920,11 @@ export function SpatialAirspaceView({
 
       {/* Fullscreen Google Maps-style floating bottom-right controls */}
       {fullScreen && (
-        <div className="gmap-controls" onMouseDown={(e) => e.stopPropagation()}>
+        <div
+          className="gmap-controls"
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+        >
           <div className="gmap-layer-pills">
             <button
               type="button"
@@ -832,7 +1002,11 @@ export function SpatialAirspaceView({
           style={fullScreen ? undefined : { bottom: 10 }}
         >
           {history.length > 1 ? (
-            <div className="playback-bar" onMouseDown={(e) => e.stopPropagation()}>
+            <div
+              className="playback-bar"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+            >
               <button
                 type="button"
                 className="btn btn-sm"

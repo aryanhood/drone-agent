@@ -23,9 +23,14 @@ const SCENARIO_COPY: Record<string, HumanScenarioCopy> = {
     severityLabel: "Weather notice",
   },
   metallic_glare_hold: {
-    title: "Bright glare on Tank 14 Roof",
-    subtitle: "Strong sunlight hitting the roof — camera will switch to heat view if needed.",
+    title: "Solar Glare on Tank 14 Roof",
+    subtitle: "High specular glare detected — optical-to-thermal failover armed.",
     severityLabel: "Inspection",
+  },
+  crane_boom_daa: {
+    title: "Dynamic Obstacle Corridor (4D DAA)",
+    subtitle: "Moving harbor UAV & crane boom enter the 40m LiDAR/radar safety square.",
+    severityLabel: "4D Avoidance",
   },
   inverter_thermal_hotspot: {
     title: "Hot spot at Solar Row 4",

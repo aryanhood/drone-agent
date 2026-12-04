@@ -41,7 +41,7 @@ class NoFlyZone(BaseModel):
 class AirframeProfile(BaseModel):
     """Physical drone airframe, propulsion, and optical sensor calibration."""
 
-    model_name: str = "DJI Matrice 3TD"
+    model_name: str = "DJI Matrice 4TD (Dock 3 · LiDAR + Radar + EO/IR)"
     cruise_speed_mps: float = Field(default=10.0, gt=0.5, le=35.0)
     max_airspeed_mps: float = Field(default=15.0, gt=1.0, le=45.0)
     hover_drain_pct_per_min: float = Field(default=2.2, gt=0.1, le=20.0)
@@ -188,6 +188,87 @@ class AlarmWebhook(BaseModel):
     has_thermal_override: bool | None = None
 
 
+class DynamicObstacleTrack(BaseModel):
+    """Dynamic obstacle or airspace traffic track fused from LiDAR, mmWave radar, ADS-B, and vision."""
+
+    track_id: str = Field(default_factory=lambda: short_id("trk"))
+    label: str = Field(default="Moving Obstacle", min_length=1)
+    category: Literal["crane", "vessel_mast", "uav", "manned_aircraft", "bird_flock", "unknown"] = (
+        "unknown"
+    )
+    sensor_sources: list[Literal["lidar_3d", "mmwave_radar", "adsb", "optical_depth", "static_map"]] = (
+        Field(default_factory=lambda: ["lidar_3d", "mmwave_radar"])
+    )
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lon: float = Field(..., ge=-180.0, le=180.0)
+    alt_m: float = Field(..., ge=0.0, le=500.0)
+    vx_mps: float = 0.0
+    vy_mps: float = 0.0
+    vz_mps: float = 0.0
+    radius_m: float = Field(default=3.0, ge=0.5, le=200.0)
+    distance_m: float = 0.0
+    inside_envelope: bool = False
+    t_cpa_s: float | None = None
+    d_cpa_m: float | None = None
+    ttc_s: float | None = None
+    threat_level: Literal["NONE", "MONITOR", "WARNING", "CRITICAL"] = "NONE"
+    predicted_lat: float | None = None
+    predicted_lon: float | None = None
+    predicted_alt_m: float | None = None
+
+
+class AvoidanceDecision(BaseModel):
+    """Geofence-safe and battery-constrained 4D Detect-and-Avoid maneuver output."""
+
+    action: Literal[
+        "NONE",
+        "LATERAL_DETOUR_RIGHT",
+        "LATERAL_DETOUR_LEFT",
+        "VERTICAL_CLIMB",
+        "HOLD_YIELD",
+    ] = "NONE"
+    triggered_by_track_id: str | None = None
+    offset_east_m: float = 0.0
+    offset_north_m: float = 0.0
+    offset_alt_m: float = 0.0
+    geofence_safe: bool = True
+    battery_safe: bool = True
+    extra_battery_pct: float = 0.0
+    reason: str = "Envelope clear"
+
+
+class PerceptionEnvelope(BaseModel):
+    """Ego-centric moving safety square and 4D Detect-and-Avoid state anchored to drone pose."""
+
+    half_width_m: float = Field(default=20.0, gt=2.0, le=500.0)
+    half_height_m: float = Field(default=15.0, gt=1.0, le=200.0)
+    heading_deg: float = 0.0
+    corners: list[GeoPoint] = Field(default_factory=list)
+    active_sensors: list[str] = Field(
+        default_factory=lambda: ["lidar_3d", "mmwave_radar", "adsb", "optical_depth"]
+    )
+    status: Literal["CLEAR", "TRACKING", "AVOIDING"] = "CLEAR"
+    tracks: list[DynamicObstacleTrack] = Field(default_factory=list)
+    avoidance: AvoidanceDecision = Field(default_factory=AvoidanceDecision)
+
+
+class DynamicEnvelopeRequest(BaseModel):
+    """Standalone request payload to evaluate the moving safety square & 4D DAA state."""
+
+    site_id: str | None = None
+    drone_lat: float = Field(..., ge=-90.0, le=90.0)
+    drone_lon: float = Field(..., ge=-180.0, le=180.0)
+    drone_alt_m: float = Field(default=30.0, ge=0.0, le=500.0)
+    drone_heading_deg: float = 0.0
+    drone_vx_mps: float = 0.0
+    drone_vy_mps: float = 0.0
+    drone_vz_mps: float = 0.0
+    battery_pct: float = Field(default=80.0, ge=0.0, le=100.0)
+    half_width_m: float = Field(default=20.0, gt=2.0, le=500.0)
+    half_height_m: float = Field(default=15.0, gt=1.0, le=200.0)
+    obstacles: list[DynamicObstacleTrack] = Field(default_factory=list)
+
+
 class TelemetrySnapshot(BaseModel):
     """Single point-in-time drone & dock telemetry frame."""
 
@@ -243,6 +324,7 @@ class TelemetrySnapshot(BaseModel):
     armed: bool = False
     estop_active: bool = False
     landed_state: Literal["UNKNOWN", "ON_GROUND", "IN_AIR", "TAKEOFF", "LANDING"] = "ON_GROUND"
+    perception_envelope: PerceptionEnvelope | None = None
     timestamp: str = Field(default_factory=utc_now_iso)
 
 

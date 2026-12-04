@@ -86,9 +86,25 @@ class MissionOrchestrator:
         self.graph = graph
 
     def _seed_sites(self) -> None:
-        if not self.store.list_sites():
+        existing = {s.site_id: s for s in self.store.list_sites()}
+        if not existing:
             for site in build_default_sites():
                 self.store.save_site(site)
+            return
+
+        for default_site in build_default_sites():
+            cur = existing.get(default_site.site_id)
+            if cur is None:
+                continue
+            cur_ids = {sc.scenario_id for sc in cur.scenarios}
+            missing = [sc for sc in default_site.scenarios if sc.scenario_id not in cur_ids]
+            updates: dict[str, Any] = {}
+            if missing:
+                updates["scenarios"] = cur.scenarios + missing
+            if cur.airframe.model_name == "DJI Matrice 3TD (EO+IR)":
+                updates["airframe"] = default_site.airframe
+            if updates:
+                self.store.save_site(cur.model_copy(update=updates))
 
     def _load_or_init_fleet_config(self) -> FleetConfig:
         saved = self.store.get_fleet_config()

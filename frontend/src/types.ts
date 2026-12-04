@@ -113,6 +113,57 @@ export interface EnergyBudget {
   max_crab_angle_deg?: number;
 }
 
+export interface DynamicObstacleTrack {
+  track_id: string;
+  label: string;
+  category: "crane" | "vessel_mast" | "uav" | "manned_aircraft" | "bird_flock" | "unknown";
+  sensor_sources: string[];
+  lat: number;
+  lon: number;
+  alt_m: number;
+  vx_mps: number;
+  vy_mps: number;
+  vz_mps: number;
+  radius_m: number;
+  distance_m: number;
+  inside_envelope: boolean;
+  t_cpa_s: number | null;
+  d_cpa_m: number | null;
+  ttc_s: number | null;
+  threat_level: "NONE" | "MONITOR" | "WARNING" | "CRITICAL";
+  predicted_lat: number | null;
+  predicted_lon: number | null;
+  predicted_alt_m: number | null;
+}
+
+export interface AvoidanceDecision {
+  action:
+    | "NONE"
+    | "LATERAL_DETOUR_RIGHT"
+    | "LATERAL_DETOUR_LEFT"
+    | "VERTICAL_CLIMB"
+    | "HOLD_YIELD";
+  triggered_by_track_id: string | null;
+  offset_east_m: number;
+  offset_north_m: number;
+  offset_alt_m: number;
+  geofence_safe: boolean;
+  battery_safe: boolean;
+  extra_battery_pct: number;
+  reason: string;
+}
+
+export interface PerceptionEnvelope {
+  half_width_m: number;
+  half_height_m: number;
+  heading_deg: number;
+  corners: GeoPoint[];
+  active_sensors: string[];
+  status: "CLEAR" | "TRACKING" | "AVOIDING";
+  tracks: DynamicObstacleTrack[];
+  avoidance: AvoidanceDecision;
+}
+
 export interface TelemetrySnapshot {
   dock_id: string;
   drone_id: string;
@@ -154,6 +205,7 @@ export interface TelemetrySnapshot {
   armed: boolean;
   estop_active: boolean;
   landed_state?: string;
+  perception_envelope?: PerceptionEnvelope | null;
   timestamp: string;
 }
 

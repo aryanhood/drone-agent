@@ -9,7 +9,6 @@ import {
   Navigation,
   ShieldAlert,
   Sparkles,
-  Upload,
   X,
   XCircle,
 } from "lucide-react";
@@ -59,7 +58,6 @@ interface GuidedCardProps {
   onApproveLaunch: (missionId: string) => void;
   onRejectLaunch: (missionId: string) => void;
   onPinNormal: (missionId: string, note: string) => Promise<void>;
-  onUploadPhoto: (fd: FormData) => Promise<void>;
 }
 
 function activeFlightStepIndex(tel: TelemetrySnapshot | null, awaiting: boolean): number {
@@ -90,11 +88,7 @@ export function GuidedCard({
   onApproveLaunch,
   onRejectLaunch,
   onPinNormal,
-  onUploadPhoto,
 }: GuidedCardProps) {
-  const [showUpload, setShowUpload] = useState(false);
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
-  const [uploading, setUploading] = useState(false);
   const [showFirstShot, setShowFirstShot] = useState(false);
   const [showLiveFeed, setShowLiveFeed] = useState(false);
   const [markingNormal, setMarkingNormal] = useState(false);
@@ -131,6 +125,16 @@ export function GuidedCard({
   const batteryNow = currentTel ? Math.round(currentTel.battery_pct) : 84;
   const windNow = currentTel ? currentTel.wind_kmh : 14;
   const windDesc = windNow >= 30 ? "Windy" : windNow >= 20 ? "Breezy" : "Wind calm";
+
+  const avoidingSnap =
+    activeMission?.telemetry_history?.find(
+      (snap) => snap.perception_envelope?.status === "AVOIDING",
+    ) ?? null;
+  const activeEnvelope =
+    liveTelemetry?.perception_envelope ??
+    avoidingSnap?.perception_envelope ??
+    currentTel?.perception_envelope ??
+    null;
 
   // Review state helpers
   const activeVision =
@@ -237,7 +241,7 @@ export function GuidedCard({
         {flowState === "ready" && (
           <div className="stack">
             <div className="gcard-section-title">
-              Needs your attention ({activeSite.scenarios.length})
+              Active Alerts ({activeSite.scenarios.length})
             </div>
 
             {activeSite.scenarios.map((sc) => {
@@ -260,53 +264,7 @@ export function GuidedCard({
 
             <div className="gcard-tip">
               <Navigation size={15} color="var(--accent)" style={{ flexShrink: 0 }} />
-              <span>Or click anywhere on the map to send the drone there.</span>
-            </div>
-
-            <div>
-              <button
-                type="button"
-                className="gcard-link-btn"
-                onClick={() => setShowUpload((s) => !s)}
-              >
-                <Upload size={14} /> {showUpload ? "Hide photo check" : "Check a photo from your computer"}
-              </button>
-
-              {showUpload && (
-                <form
-                  className="stack"
-                  style={{ marginTop: 10 }}
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (!uploadFile) return;
-                    setUploading(true);
-                    try {
-                      const fd = new FormData();
-                      fd.append("file", uploadFile);
-                      fd.append("site_id", activeSite.site_id);
-                      fd.append("rule", "Check photo for anything unusual");
-                      await onUploadPhoto(fd);
-                      setUploadFile(null);
-                      setShowUpload(false);
-                    } finally {
-                      setUploading(false);
-                    }
-                  }}
-                >
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
-                  />
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    disabled={!uploadFile || uploading}
-                  >
-                    {uploading ? "Checking photo..." : "Check Photo"}
-                  </button>
-                </form>
-              )}
+              <span>Click any map coordinate to dispatch or inspect an ad-hoc corridor.</span>
             </div>
           </div>
         )}
@@ -411,8 +369,8 @@ export function GuidedCard({
           <div className="stack">
             <div style={{ fontSize: 17, fontWeight: 700 }}>
               {activeMission?.final_verdict === "AWAITING_APPROVAL"
-                ? "Ready for takeoff"
-                : "Checking the spot"}
+                ? "Awaiting Launch Approval"
+                : "Mission Active"}
             </div>
 
             {(() => {
@@ -467,7 +425,24 @@ export function GuidedCard({
               </div>
             ) : (
               <div style={{ fontSize: 13.5, color: "var(--subtext)" }}>
-                Follow the blue line on the map. You can tap <strong>Stop Drone</strong> anytime.
+                Monitoring trajectory and 4D perception envelope. Tap <strong>Stop Drone</strong> anytime.
+              </div>
+            )}
+
+            {activeEnvelope && (
+              <div className="genvelope-box">
+                <div className="genvelope-head">
+                  <span>4D Spatial Envelope ({Math.round(activeEnvelope.half_width_m * 2)}m square)</span>
+                  <span className={`genvelope-pill genvelope-${activeEnvelope.status.toLowerCase()}`}>
+                    {activeEnvelope.status}
+                  </span>
+                </div>
+                <div className="genvelope-meta">
+                  Sensors: LiDAR · mmWave Radar · ADS-B · Vision
+                </div>
+                {activeEnvelope.avoidance.action !== "NONE" && (
+                  <div className="genvelope-reason">{activeEnvelope.avoidance.reason}</div>
+                )}
               </div>
             )}
           </div>
@@ -484,6 +459,23 @@ export function GuidedCard({
               <div className="gverdict-title">{verdictMeta.label}</div>
               <div className="gverdict-msg">{reviewSentence}</div>
             </div>
+
+            {activeEnvelope && (
+              <div className="genvelope-box">
+                <div className="genvelope-head">
+                  <span>4D Spatial Envelope ({Math.round(activeEnvelope.half_width_m * 2)}m × {Math.round(activeEnvelope.half_width_m * 2)}m)</span>
+                  <span className={`genvelope-pill genvelope-${activeEnvelope.status.toLowerCase()}`}>
+                    {activeEnvelope.status}
+                  </span>
+                </div>
+                <div className="genvelope-meta">
+                  {activeEnvelope.tracks.length} tracked obstacle{activeEnvelope.tracks.length === 1 ? "" : "s"} · LiDAR + Radar + ADS-B
+                </div>
+                {activeEnvelope.avoidance.action !== "NONE" && (
+                  <div className="genvelope-reason">{activeEnvelope.avoidance.reason}</div>
+                )}
+              </div>
+            )}
 
             {activeMission.recovery_attempts.length > 0 && (
               <div className="recovery-box" style={{ marginTop: 0 }}>

@@ -374,13 +374,6 @@ export default function App() {
           await refreshAll();
           showToast("Marked as normal — future false alarms silenced");
         }}
-        onUploadPhoto={async (fd) => {
-          const res = await api.uploadFrame(fd);
-          setActiveMission(res.mission);
-          setFlowState("review");
-          await refreshAll();
-          showToast("Photo checked");
-        }}
       />
 
       {/* Minimal Top-Right Floating Safety & Display Controls */}
