@@ -1,60 +1,85 @@
-"""Unit and integration tests for the 4D dynamic spatial perception envelope & DAA solver."""
+"""Unit tests for dynamic_envelope geometry, 4D CPA/TTC, constraints, DJI OSD, and 50 Hz rate."""
 
 from __future__ import annotations
 
 import math
+import time
 
-from fastapi.testclient import TestClient
-
-from drone_ops.adapters.digital_twin import DigitalTwinAdapter
-from drone_ops.api.app import create_app
-from drone_ops.config import Settings
-from drone_ops.flight.airspace import enu_to_latlon, haversine_m
-from drone_ops.flight.dynamic_envelope import (
+from dynamic_envelope import (
+    AirspaceConfig,
+    DronePose,
+    GeoPoint,
+    NoFlyZone,
+    ObstacleTrack,
     build_envelope_corners,
     compute_4d_cpa,
-    evaluate_dynamic_envelope,
+    evaluate_envelope,
+    pose_from_dji_osd,
 )
-from drone_ops.flight.planner import plan_collision_free_route
-from drone_ops.models import AlarmWebhook, DynamicObstacleTrack, GeoPoint
-from drone_ops.sites.presets import build_default_sites
+from dynamic_envelope.geometry import enu_to_latlon, haversine_m
 
 
-def _rotterdam():
-    return build_default_sites()[0]
-
-
-def test_build_envelope_corners_geometry() -> None:
-    site = _rotterdam()
-    corners = build_envelope_corners(
-        site.dock_home.lat, site.dock_home.lon, half_width_m=20.0, heading_deg=0.0
+def _sample_airspace() -> AirspaceConfig:
+    origin = GeoPoint(lat=51.8830, lon=4.3540)
+    perimeter = [
+        GeoPoint(lat=51.8810, lon=4.3505),
+        GeoPoint(lat=51.8860, lon=4.3505),
+        GeoPoint(lat=51.8860, lon=4.3595),
+        GeoPoint(lat=51.8810, lon=4.3595),
+    ]
+    # Restricted tower immediately to the East/starboard of (-40m, +30m) heading North
+    nfz_poly = [
+        GeoPoint(lat=51.8831, lon=4.3536),
+        GeoPoint(lat=51.8836, lon=4.3536),
+        GeoPoint(lat=51.8836, lon=4.3545),
+        GeoPoint(lat=51.8831, lon=4.3545),
+    ]
+    return AirspaceConfig(
+        origin=origin,
+        perimeter=perimeter,
+        no_fly_zones=[
+            NoFlyZone(
+                nfz_id="tower_nfz",
+                name="Flare Stack Exclusion",
+                polygon=nfz_poly,
+                min_alt_m=0.0,
+                max_alt_m=150.0,
+                buffer_m=12.0,
+            )
+        ],
+        max_altitude_m=120.0,
+        reserve_battery_pct=20.0,
     )
+
+
+def test_moving_square_corners_and_heading_rotation() -> None:
+    origin = GeoPoint(lat=51.8830, lon=4.3540)
+    corners = build_envelope_corners(origin.lat, origin.lon, half_width_m=20.0, heading_deg=35.0)
     assert len(corners) == 4
     expected_diag = math.sqrt(20.0**2 + 20.0**2)
     for c in corners:
-        d = haversine_m(site.dock_home.lat, site.dock_home.lon, c.lat, c.lon)
-        assert abs(d - expected_diag) < 0.8
+        assert abs(haversine_m(origin.lat, origin.lon, c.lat, c.lon) - expected_diag) < 0.8
 
 
-def test_compute_4d_cpa_converging_and_diverging() -> None:
+def test_analytic_4d_cpa_converging_vs_diverging() -> None:
     t_cpa, d_cpa = compute_4d_cpa((50.0, 0.0, 0.0), (-10.0, 0.0, 0.0), horizon_s=15.0)
     assert abs(t_cpa - 5.0) < 0.05
     assert abs(d_cpa - 0.0) < 0.05
 
-    # Diverging obstacle has t_cpa clamped at 0 and d_cpa equal to initial range
     t_div, d_div = compute_4d_cpa((50.0, 0.0, 0.0), (10.0, 0.0, 0.0), horizon_s=15.0)
     assert t_div == 0.0
     assert abs(d_div - 50.0) < 0.05
 
 
-def test_dynamic_envelope_geofence_and_battery_constraints() -> None:
-    site = _rotterdam()
-    # Position drone inside valid airspace west of dock heading North
-    d_lat, d_lon = enu_to_latlon(-80.0, 30.0, site.dock_home.lat, site.dock_home.lon)
-    # Threat directly ahead at +10m North moving South toward drone
+def test_geofence_blocks_right_detour_and_picks_port_side() -> None:
+    airspace = _sample_airspace()
+    # Put drone at (-40m E, +30m N) heading North; NFZ is directly to East (+15m..+35m)
+    d_lat, d_lon = enu_to_latlon(-40.0, 30.0, airspace.origin.lat, airspace.origin.lon)
+    pose = DronePose(lat=d_lat, lon=d_lon, alt_m=32.0, heading_deg=0.0, vy_mps=5.0, battery_pct=84.0)
+
     o_lat, o_lon = enu_to_latlon(0.0, 14.0, d_lat, d_lon)
-    obs = DynamicObstacleTrack(
-        track_id="trk_test_1",
+    threat = ObstacleTrack(
+        track_id="trk_uav",
         label="Harbor UAV",
         category="uav",
         sensor_sources=["lidar_3d", "mmwave_radar", "adsb"],
@@ -62,108 +87,81 @@ def test_dynamic_envelope_geofence_and_battery_constraints() -> None:
         lon=o_lon,
         alt_m=32.0,
         vx_mps=0.0,
-        vy_mps=-6.0,
-        vz_mps=0.0,
+        vy_mps=-5.0,
         radius_m=4.0,
     )
 
-    env = evaluate_dynamic_envelope(
-        site=site,
-        drone_lat=d_lat,
-        drone_lon=d_lon,
-        drone_alt_m=32.0,
-        drone_heading_deg=0.0,
-        drone_vx_mps=0.0,
-        drone_vy_mps=4.0,
-        battery_pct=82.0,
-        obstacles=[obs],
+    state = evaluate_envelope(airspace, pose, [threat])
+    assert state.status == "AVOIDING"
+    # Starboard (+16m East) overlaps tower_nfz buffer, so solver must select port detour
+    assert state.avoidance.action == "LATERAL_DETOUR_LEFT"
+    assert state.avoidance.offset_east_m < 0.0
+    assert state.avoidance.geofence_safe is True
+    assert state.tracks[0].inside_envelope is True
+    assert state.tracks[0].ttc_s is not None and state.tracks[0].ttc_s <= 3.0
+
+
+def test_low_battery_forces_hold_yield() -> None:
+    airspace = _sample_airspace()
+    d_lat, d_lon = enu_to_latlon(-80.0, 30.0, airspace.origin.lat, airspace.origin.lon)
+    pose = DronePose(lat=d_lat, lon=d_lon, alt_m=32.0, heading_deg=0.0, vy_mps=4.0, battery_pct=20.2)
+
+    o_lat, o_lon = enu_to_latlon(0.0, 12.0, d_lat, d_lon)
+    threat = ObstacleTrack(
+        track_id="trk_crane",
+        label="Jib Crane Boom",
+        category="crane",
+        lat=o_lat,
+        lon=o_lon,
+        alt_m=32.0,
+        vy_mps=-3.0,
+        radius_m=4.0,
     )
-    assert env.status == "AVOIDING"
-    assert env.avoidance.action in {"LATERAL_DETOUR_RIGHT", "LATERAL_DETOUR_LEFT", "VERTICAL_CLIMB"}
-    assert env.avoidance.geofence_safe is True
-    assert env.avoidance.battery_safe is True
-    assert env.tracks[0].inside_envelope is True
-    assert env.tracks[0].ttc_s is not None and env.tracks[0].ttc_s <= 6.0
 
-    # Low battery near reserve threshold (20%) must fall back to HOLD_YIELD instead of expensive lateral detour
-    low_bat_env = evaluate_dynamic_envelope(
-        site=site,
-        drone_lat=d_lat,
-        drone_lon=d_lon,
-        drone_alt_m=32.0,
-        drone_heading_deg=0.0,
-        drone_vx_mps=0.0,
-        drone_vy_mps=4.0,
-        battery_pct=20.2,
-        obstacles=[obs],
-    )
-    assert low_bat_env.status == "AVOIDING"
-    assert low_bat_env.avoidance.action == "HOLD_YIELD"
+    state = evaluate_envelope(airspace, pose, [threat])
+    assert state.status == "AVOIDING"
+    assert state.avoidance.action == "HOLD_YIELD"
 
 
-def test_crane_boom_daa_scenario_end_to_end() -> None:
-    site = _rotterdam()
-    sc = next(s for s in site.scenarios if s.scenario_id == "crane_boom_daa")
-    alarm = AlarmWebhook.model_validate(sc.alarm)
-    plan = plan_collision_free_route(
-        origin=site.dock_home,
-        target=GeoPoint(lat=alarm.lat, lon=alarm.lon),
-        inspection_alt_m=32.0,
-        perimeter=site.perimeter,
-        nfzs=site.no_fly_zones,
-        cruise_speed_mps=site.airframe.cruise_speed_mps,
-    )
-    adapter = DigitalTwinAdapter()
-    pre = adapter.read_preflight_telemetry(site, alarm)
-    _, history = adapter.execute_flight(site, alarm, plan, pre)
+def test_dji_cloud_api_osd_ingestion_and_50hz_throughput() -> None:
+    airspace = _sample_airspace()
+    d_lat, d_lon = enu_to_latlon(-80.0, 20.0, airspace.origin.lat, airspace.origin.lon)
+    osd_msg = {
+        "data": {
+            "latitude": d_lat,
+            "longitude": d_lon,
+            "height": 34.0,
+            "attitude_head": 0.0,
+            "horizontal_speed": 8.0,
+            "vertical_speed": 0.0,
+            "battery": {"capacity_percent": 78},
+        }
+    }
+    pose = pose_from_dji_osd(osd_msg)
+    assert pose.alt_m == 34.0
+    assert abs(pose.vy_mps - 8.0) < 0.01
+    assert pose.battery_pct == 78.0
 
-    envelopes = [snap.perception_envelope for snap in history if snap.perception_envelope]
-    assert len(envelopes) >= 2
-    assert any(env.status == "AVOIDING" for env in envelopes)
-    avoid_env = next(env for env in envelopes if env.status == "AVOIDING")
-    assert avoid_env.avoidance.action != "NONE"
-    assert avoid_env.avoidance.geofence_safe is True
-    assert len(avoid_env.corners) == 4
-
-
-def test_envelope_evaluate_rest_endpoint(tmp_path) -> None:
-    cfg = Settings.from_env(base_dir=tmp_path, data_dir=tmp_path / "data")
-    cfg.auth_enabled = False
-    app = create_app(cfg)
-    with TestClient(app) as client:
-        site = _rotterdam()
-        d_lat, d_lon = enu_to_latlon(-60.0, 20.0, site.dock_home.lat, site.dock_home.lon)
-        o_lat, o_lon = enu_to_latlon(0.0, 10.0, d_lat, d_lon)
-
-        resp = client.post(
-            "/api/v1/envelope/evaluate",
-            json={
-                "site_id": site.site_id,
-                "drone_lat": d_lat,
-                "drone_lon": d_lon,
-                "drone_alt_m": 30.0,
-                "drone_heading_deg": 0.0,
-                "drone_vy_mps": 6.0,
-                "battery_pct": 85.0,
-                "obstacles": [
-                    {
-                        "track_id": "trk_api_uav",
-                        "label": "Rogue Quadrotor",
-                        "category": "uav",
-                        "sensor_sources": ["lidar_3d", "mmwave_radar"],
-                        "lat": o_lat,
-                        "lon": o_lon,
-                        "alt_m": 30.0,
-                        "vx_mps": 0.0,
-                        "vy_mps": -4.0,
-                        "vz_mps": 0.0,
-                        "radius_m": 3.5,
-                    }
-                ],
-            },
+    o_lat, o_lon = enu_to_latlon(0.0, 15.0, d_lat, d_lon)
+    tracks = [
+        ObstacleTrack(
+            track_id="trk_adsb",
+            label="ADS-B Helicopter",
+            category="manned_aircraft",
+            sensor_sources=["adsb", "mmwave_radar"],
+            lat=o_lat,
+            lon=o_lon,
+            alt_m=35.0,
+            vy_mps=-6.0,
+            radius_m=5.0,
         )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["status"] == "AVOIDING"
-        assert len(data["corners"]) == 4
-        assert data["avoidance"]["action"] in {"LATERAL_DETOUR_RIGHT", "LATERAL_DETOUR_LEFT", "VERTICAL_CLIMB"}
+    ]
+
+    t0 = time.perf_counter()
+    state = None
+    for _ in range(100):
+        state = evaluate_envelope(airspace, pose, tracks)
+    elapsed_s = time.perf_counter() - t0
+
+    assert state is not None and state.status == "AVOIDING"
+    assert elapsed_s < 0.5, f"100 evaluations took {elapsed_s:.3f}s (expected < 0.5s)"

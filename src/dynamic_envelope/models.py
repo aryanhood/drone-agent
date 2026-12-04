@@ -1,0 +1,117 @@
+"""Typed Pydantic v2 domain models for the dynamic spatial perception envelope."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+def _track_id() -> str:
+    return f"trk_{uuid.uuid4().hex[:8]}"
+
+
+class GeoPoint(BaseModel):
+    """WGS84 geographic coordinate."""
+
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lon: float = Field(..., ge=-180.0, le=180.0)
+
+
+class NoFlyZone(BaseModel):
+    """3D restricted airspace exclusion polygon with horizontal safety buffer."""
+
+    nfz_id: str = Field(..., min_length=1)
+    name: str = Field(..., min_length=1)
+    polygon: list[GeoPoint] = Field(..., min_length=3)
+    min_alt_m: float = Field(default=0.0, ge=0.0)
+    max_alt_m: float = Field(default=300.0, ge=1.0)
+    buffer_m: float = Field(default=20.0, ge=0.0, le=500.0)
+
+
+class AirspaceConfig(BaseModel):
+    """Site airspace perimeter, no-fly zones, altitude ceiling, and energy reserve."""
+
+    origin: GeoPoint
+    perimeter: list[GeoPoint] = Field(..., min_length=3)
+    no_fly_zones: list[NoFlyZone] = Field(default_factory=list)
+    max_altitude_m: float = Field(default=120.0, ge=10.0)
+    reserve_battery_pct: float = Field(default=20.0, ge=5.0, le=90.0)
+
+
+class DronePose(BaseModel):
+    """Instantaneous 3D position, ENU velocity, heading, and battery state of the aircraft."""
+
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lon: float = Field(..., ge=-180.0, le=180.0)
+    alt_m: float = Field(..., ge=0.0, le=500.0)
+    heading_deg: float = 0.0
+    vx_mps: float = 0.0
+    vy_mps: float = 0.0
+    vz_mps: float = 0.0
+    battery_pct: float = Field(default=80.0, ge=0.0, le=100.0)
+
+
+class ObstacleTrack(BaseModel):
+    """Dynamic obstacle or traffic track fused from LiDAR, mmWave radar, ADS-B, and vision."""
+
+    track_id: str = Field(default_factory=_track_id)
+    label: str = Field(default="Moving Obstacle", min_length=1)
+    category: Literal["crane", "vessel_mast", "uav", "manned_aircraft", "bird_flock", "unknown"] = (
+        "unknown"
+    )
+    sensor_sources: list[Literal["lidar_3d", "mmwave_radar", "adsb", "optical_depth", "static_map"]] = (
+        Field(default_factory=lambda: ["lidar_3d", "mmwave_radar"])
+    )
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lon: float = Field(..., ge=-180.0, le=180.0)
+    alt_m: float = Field(..., ge=0.0, le=500.0)
+    vx_mps: float = 0.0
+    vy_mps: float = 0.0
+    vz_mps: float = 0.0
+    radius_m: float = Field(default=3.0, ge=0.5, le=200.0)
+    distance_m: float = 0.0
+    inside_envelope: bool = False
+    t_cpa_s: float | None = None
+    d_cpa_m: float | None = None
+    ttc_s: float | None = None
+    threat_level: Literal["NONE", "MONITOR", "WARNING", "CRITICAL"] = "NONE"
+    predicted_lat: float | None = None
+    predicted_lon: float | None = None
+    predicted_alt_m: float | None = None
+
+
+class AvoidanceDecision(BaseModel):
+    """Geofence-safe and battery-constrained 4D Detect-and-Avoid maneuver."""
+
+    action: Literal[
+        "NONE",
+        "LATERAL_DETOUR_RIGHT",
+        "LATERAL_DETOUR_LEFT",
+        "VERTICAL_CLIMB",
+        "HOLD_YIELD",
+    ] = "NONE"
+    triggered_by_track_id: str | None = None
+    offset_east_m: float = 0.0
+    offset_north_m: float = 0.0
+    offset_alt_m: float = 0.0
+    geofence_safe: bool = True
+    battery_safe: bool = True
+    extra_battery_pct: float = 0.0
+    reason: str = "Envelope clear"
+
+
+class EnvelopeState(BaseModel):
+    """Ego-centric moving safety square, evaluated obstacle tracks, and active avoidance output."""
+
+    half_width_m: float = Field(default=20.0, gt=2.0, le=500.0)
+    half_height_m: float = Field(default=15.0, gt=1.0, le=200.0)
+    heading_deg: float = 0.0
+    corners: list[GeoPoint] = Field(default_factory=list)
+    active_sensors: list[str] = Field(
+        default_factory=lambda: ["lidar_3d", "mmwave_radar", "adsb", "optical_depth"]
+    )
+    status: Literal["CLEAR", "TRACKING", "AVOIDING"] = "CLEAR"
+    tracks: list[ObstacleTrack] = Field(default_factory=list)
+    avoidance: AvoidanceDecision = Field(default_factory=AvoidanceDecision)

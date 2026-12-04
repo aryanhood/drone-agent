@@ -3,43 +3,24 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "drone-incident-agent"
-version = "2.0.0"
-description = "First-principles autonomous drone incident & robotics platform: 3D NFZ A* planner, physics energy & GSD gating, closed-loop recovery, MAVLink v2 HAL, multi-site management, spatial-temporal RAG, and chained SHA-256 audit ledger."
+name = "dynamic-envelope"
+version = "0.1.0"
+description = "Moving spatial perception envelope, 4D CPA/TTC collision prediction, and geofence-constrained Detect-and-Avoid for autonomous Drone-in-a-Box operations."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 dependencies = [
-    "fastapi>=0.115",
-    "uvicorn[standard]>=0.30",
-    "pydantic>=2.7",
-    "httpx>=0.27",
-    "pillow>=10.0",
-    "numpy>=1.26",
-    "python-dotenv>=1.0",
-    "websockets>=13.0",
+    "pydantic>=2.0",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
-    "ruff>=0.6",
+    "ruff>=0.8",
 ]
-gemini = [
-    "google-genai>=3.2.0",
-]
-mcp = [
-    "mcp>=2.0.0",
-]
-
-[project.scripts]
-drone-ops = "drone_ops.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-
-[tool.setuptools.package-data]
-drone_ops = ["ui/*.html", "ui/dist/*.html", "ui/dist/assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

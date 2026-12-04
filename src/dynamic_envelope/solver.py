@@ -1,4 +1,4 @@
-"""Ego-centric moving safety square and 4D Detect-and-Avoid (DAA) solver."""
+"""4D Closest Point of Approach (CPA/TTC) and geofence/battery-constrained avoidance solver."""
 
 from __future__ import annotations
 
@@ -6,42 +6,21 @@ import math
 from collections.abc import Sequence
 from typing import Literal
 
-from drone_ops.flight.airspace import (
+from dynamic_envelope.geometry import (
+    build_envelope_corners,
     enu_to_latlon,
     inflate_polygon_enu,
     latlon_to_enu,
     point_in_polygon_2d,
     polygon_to_enu,
 )
-from drone_ops.models import (
+from dynamic_envelope.models import (
+    AirspaceConfig,
     AvoidanceDecision,
-    DynamicObstacleTrack,
-    GeoPoint,
-    PerceptionEnvelope,
-    SiteProfile,
+    DronePose,
+    EnvelopeState,
+    ObstacleTrack,
 )
-
-
-def build_envelope_corners(
-    lat: float,
-    lon: float,
-    half_width_m: float = 20.0,
-    heading_deg: float = 0.0,
-) -> list[GeoPoint]:
-    """Return the 4 WGS84 corners of a heading-aligned square centered on the drone."""
-    theta = math.radians(heading_deg)
-    # In ENU (+East, +North), heading 0 deg points North (+North forward, +East right).
-    fwd_e, fwd_n = math.sin(theta), math.cos(theta)
-    right_e, right_n = math.cos(theta), -math.sin(theta)
-
-    local_signs = ((1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0))
-    corners: list[GeoPoint] = []
-    for s_fwd, s_right in local_signs:
-        east_m = s_fwd * half_width_m * fwd_e + s_right * half_width_m * right_e
-        north_m = s_fwd * half_width_m * fwd_n + s_right * half_width_m * right_n
-        c_lat, c_lon = enu_to_latlon(east_m, north_m, lat, lon)
-        corners.append(GeoPoint(lat=c_lat, lon=c_lon))
-    return corners
 
 
 def compute_4d_cpa(
@@ -63,15 +42,20 @@ def compute_4d_cpa(
     return round(t_cpa, 2), round(d_cpa, 2)
 
 
-def _is_point_geofence_safe(site: SiteProfile, lat: float, lon: float, alt_m: float) -> bool:
-    """Verify candidate point lies inside perimeter and outside buffered active NFZs."""
-    origin_lat, origin_lon = site.dock_home.lat, site.dock_home.lon
+def is_point_geofence_safe(
+    airspace: AirspaceConfig,
+    lat: float,
+    lon: float,
+    alt_m: float,
+) -> bool:
+    """Return True if candidate coordinate lies inside perimeter and outside active buffered NFZs."""
+    origin_lat, origin_lon = airspace.origin.lat, airspace.origin.lon
     pt_enu = latlon_to_enu(lat, lon, origin_lat, origin_lon)
-    perim_enu = polygon_to_enu(site.perimeter, origin_lat, origin_lon)
+    perim_enu = polygon_to_enu(airspace.perimeter, origin_lat, origin_lon)
     if not point_in_polygon_2d(pt_enu, perim_enu):
         return False
 
-    for nfz in site.no_fly_zones:
+    for nfz in airspace.no_fly_zones:
         if alt_m < nfz.min_alt_m or alt_m > nfz.max_alt_m:
             continue
         nfz_enu = polygon_to_enu(nfz.polygon, origin_lat, origin_lon)
@@ -82,33 +66,24 @@ def _is_point_geofence_safe(site: SiteProfile, lat: float, lon: float, alt_m: fl
 
 
 def _select_constrained_avoidance(
-    site: SiteProfile,
-    drone_lat: float,
-    drone_lon: float,
-    drone_alt_m: float,
-    drone_heading_deg: float,
-    battery_pct: float,
-    primary_threat: DynamicObstacleTrack,
+    airspace: AirspaceConfig,
+    pose: DronePose,
+    primary_threat: ObstacleTrack,
     safety_radius_m: float,
 ) -> AvoidanceDecision:
-    """Select the first geofence-safe, battery-safe avoidance maneuver clearing the threat."""
-    theta = math.radians(drone_heading_deg)
+    theta = math.radians(pose.heading_deg)
     right_e, right_n = math.cos(theta), -math.sin(theta)
     lateral_step_m = 16.0
     vertical_step_m = 10.0
 
-    obs_e, obs_n = latlon_to_enu(primary_threat.lat, primary_threat.lon, drone_lat, drone_lon)
-    obs_u = primary_threat.alt_m - drone_alt_m
+    obs_e, obs_n = latlon_to_enu(primary_threat.lat, primary_threat.lon, pose.lat, pose.lon)
+    obs_u = primary_threat.alt_m - pose.alt_m
     current_dist = math.sqrt(obs_e * obs_e + obs_n * obs_n + obs_u * obs_u)
     req_clearance = safety_radius_m + primary_threat.radius_m
 
     candidates: list[
         tuple[
-            Literal[
-                "LATERAL_DETOUR_RIGHT",
-                "LATERAL_DETOUR_LEFT",
-                "VERTICAL_CLIMB",
-            ],
+            Literal["LATERAL_DETOUR_RIGHT", "LATERAL_DETOUR_LEFT", "VERTICAL_CLIMB"],
             float,
             float,
             float,
@@ -142,15 +117,15 @@ def _select_constrained_avoidance(
         ),
     ]
 
-    reserve_pct = site.safety.reserve_landing_battery_pct
+    reserve_pct = airspace.reserve_battery_pct
     for action, off_e, off_n, off_alt, extra_bat, label_reason in candidates:
-        cand_alt = drone_alt_m + off_alt
-        if cand_alt > site.safety.max_inspection_alt_m + 15.0:
+        cand_alt = pose.alt_m + off_alt
+        if cand_alt > airspace.max_altitude_m:
             continue
-        if battery_pct - extra_bat < reserve_pct:
+        if pose.battery_pct - extra_bat < reserve_pct:
             continue
-        cand_lat, cand_lon = enu_to_latlon(off_e, off_n, drone_lat, drone_lon)
-        if not _is_point_geofence_safe(site, cand_lat, cand_lon, cand_alt):
+        cand_lat, cand_lon = enu_to_latlon(off_e, off_n, pose.lat, pose.lon)
+        if not is_point_geofence_safe(airspace, cand_lat, cand_lon, cand_alt):
             continue
         new_dist = math.sqrt((obs_e - off_e) ** 2 + (obs_n - off_n) ** 2 + (obs_u - off_alt) ** 2)
         if new_dist > current_dist or new_dist >= req_clearance:
@@ -166,7 +141,7 @@ def _select_constrained_avoidance(
                 reason=f"{label_reason} (TTC {primary_threat.ttc_s or 0.0:.1f}s)",
             )
 
-    battery_ok = (battery_pct - 0.15) >= reserve_pct
+    battery_ok = (pose.battery_pct - 0.15) >= reserve_pct
     return AvoidanceDecision(
         action="HOLD_YIELD",
         triggered_by_track_id=primary_threat.track_id,
@@ -182,40 +157,32 @@ def _select_constrained_avoidance(
     )
 
 
-def evaluate_dynamic_envelope(
-    site: SiteProfile,
-    drone_lat: float,
-    drone_lon: float,
-    drone_alt_m: float,
-    drone_heading_deg: float = 0.0,
-    drone_vx_mps: float = 0.0,
-    drone_vy_mps: float = 0.0,
-    drone_vz_mps: float = 0.0,
-    battery_pct: float = 80.0,
-    obstacles: Sequence[DynamicObstacleTrack] = (),
+def evaluate_envelope(
+    airspace: AirspaceConfig,
+    pose: DronePose,
+    obstacles: Sequence[ObstacleTrack] = (),
     half_width_m: float = 20.0,
     half_height_m: float = 15.0,
     safety_radius_m: float = 12.0,
     threat_horizon_s: float = 10.0,
-) -> PerceptionEnvelope:
+) -> EnvelopeState:
     """Evaluate ego-centric moving safety square, 4D CPA/TTC, and constrained avoidance."""
     corners = build_envelope_corners(
-        drone_lat, drone_lon, half_width_m=half_width_m, heading_deg=drone_heading_deg
+        pose.lat, pose.lon, half_width_m=half_width_m, heading_deg=pose.heading_deg
     )
-    theta = math.radians(drone_heading_deg)
+    theta = math.radians(pose.heading_deg)
     fwd_e, fwd_n = math.sin(theta), math.cos(theta)
     right_e, right_n = math.cos(theta), -math.sin(theta)
 
-    evaluated: list[DynamicObstacleTrack] = []
+    evaluated: list[ObstacleTrack] = []
     sensors_used: set[str] = {"lidar_3d", "mmwave_radar", "adsb", "optical_depth"}
 
     for obs in obstacles:
         sensors_used.update(obs.sensor_sources)
-        e_m, n_m = latlon_to_enu(obs.lat, obs.lon, drone_lat, drone_lon)
-        u_m = obs.alt_m - drone_alt_m
+        e_m, n_m = latlon_to_enu(obs.lat, obs.lon, pose.lat, pose.lon)
+        u_m = obs.alt_m - pose.alt_m
         dist_m = round(math.sqrt(e_m * e_m + n_m * n_m + u_m * u_m), 2)
 
-        # Rotate into drone body frame so square containment matches rotated corners
         body_fwd = e_m * fwd_e + n_m * fwd_n
         body_right = e_m * right_e + n_m * right_n
         inside = (
@@ -224,7 +191,7 @@ def evaluate_dynamic_envelope(
             and abs(u_m) <= half_height_m
         )
 
-        rel_v = (obs.vx_mps - drone_vx_mps, obs.vy_mps - drone_vy_mps, obs.vz_mps - drone_vz_mps)
+        rel_v = (obs.vx_mps - pose.vx_mps, obs.vy_mps - pose.vy_mps, obs.vz_mps - pose.vz_mps)
         t_cpa, d_cpa = compute_4d_cpa((e_m, n_m, u_m), rel_v, horizon_s=15.0)
         collision_threshold = safety_radius_m + obs.radius_m
         ttc = t_cpa if (d_cpa <= collision_threshold and t_cpa <= threat_horizon_s) else None
@@ -270,15 +237,15 @@ def evaluate_dynamic_envelope(
     if avoid_candidates:
         primary = max(
             avoid_candidates,
-            key=lambda t: (threat_rank[t.threat_level], -(t.ttc_s if t.ttc_s is not None else 99.0), -t.distance_m),
+            key=lambda t: (
+                threat_rank[t.threat_level],
+                -(t.ttc_s if t.ttc_s is not None else 99.0),
+                -t.distance_m,
+            ),
         )
         avoidance = _select_constrained_avoidance(
-            site=site,
-            drone_lat=drone_lat,
-            drone_lon=drone_lon,
-            drone_alt_m=drone_alt_m,
-            drone_heading_deg=drone_heading_deg,
-            battery_pct=battery_pct,
+            airspace=airspace,
+            pose=pose,
             primary_threat=primary,
             safety_radius_m=safety_radius_m,
         )
@@ -293,10 +260,10 @@ def evaluate_dynamic_envelope(
         avoidance = AvoidanceDecision(action="NONE", reason="Envelope clear")
         status = "CLEAR"
 
-    return PerceptionEnvelope(
+    return EnvelopeState(
         half_width_m=half_width_m,
         half_height_m=half_height_m,
-        heading_deg=round(drone_heading_deg % 360.0, 1),
+        heading_deg=round(pose.heading_deg % 360.0, 1),
         corners=corners,
         active_sensors=sorted(sensors_used),
         status=status,
