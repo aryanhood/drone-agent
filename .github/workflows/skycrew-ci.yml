@@ -32,5 +32,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build SkyCrew Docker image and verify .dockerignore
         run: |
-          docker build -f Dockerfile.skycrew -t skycrew:ci .
-          docker run --rm --entrypoint sh skycrew:ci -c "test ! -e /app/.env && test ! -d /app/data && test ! -d /app/.venv && test ! -d /app/src/drone_ops"
+          docker build -t skycrew:ci .
+          docker run --rm --entrypoint sh skycrew:ci -c "test ! -e /app/.env && test ! -d /app/data && test ! -d /app/.venv && test ! -d /app/infra"

@@ -18,7 +18,7 @@ Real engineering issues encountered while building and verifying SkyCrew (never 
 2. **`px4io/px4-sitl:v1.18.0` default entrypoint routed MAVLink to Windows host instead of Compose peers**
    - *Symptom:* `MavsdkFlightError: Timed out after 30.0s waiting for PX4 autopilot at 'udpout://px4:14580'`, even though `docker stats` showed UDP traffic. Also interactive `pxh>` prompts spammed ~52 MB of stdout logs.
    - *Cause:* `/opt/px4/bin/px4-entrypoint.sh` detects `host.docker.internal` (`192.168.65.254` on Docker Desktop) and runs `sed` on `px4-rc.mavlink` to force `-t 192.168.65.254`, sending MAVLink packets to the Windows host instead of the `skycrew-net` Docker bridge.
-   - *Fix:* Bypassed the entrypoint wrapper in `docker-compose.skycrew.yml` with `entrypoint: ["/opt/px4/bin/px4"]`, `command: ["-d"]` (daemon mode), and `PX4_NET_INTERFACE=eth0`, connecting SkyCrew by service name via `MAVSDK_ADDRESS=udpout://px4:14580`.
+   - *Fix:* Bypassed the entrypoint wrapper in `docker-compose.yml` with `entrypoint: ["/opt/px4/bin/px4"]`, `command: ["-d"]` (daemon mode), and `PX4_NET_INTERFACE=eth0`, connecting SkyCrew by service name via `MAVSDK_ADDRESS=udpout://px4:14580`.
 
 3. **`mavsdk 4.3.0` `ConnectionResult` is an `IntEnum`**
    - *Symptom:* `MavsdkFlightError: MAVSDK failed to open connection 'udpout://px4:14580': 0`.

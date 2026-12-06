@@ -1,4 +1,0 @@
-# Mark compiled UI bundles & lockfile as generated so GitHub Linguist shows real Python + TypeScript source
-src/drone_ops/ui/dist/** linguist-generated=true
-src/drone_ops/ui/index.html linguist-generated=true
-frontend/package-lock.json linguist-generated=true

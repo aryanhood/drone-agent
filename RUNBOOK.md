@@ -19,25 +19,25 @@
 
 ```powershell
 # Build & start headless PX4 SITL + SkyCrew FastAPI (port 127.0.0.1:8000)
-docker compose -f docker-compose.skycrew.yml up -d --build
+docker compose up -d --build
 
 # Check health & memory (< 4 GB total)
 Invoke-RestMethod http://127.0.0.1:8000/health
 docker stats --no-stream skycrew-px4 skycrew-app
 
 # Stop cleanly
-docker compose -f docker-compose.skycrew.yml down
+docker compose down
 ```
 
 ---
 
 ## 3. Running End-to-End Missions (CLI)
 
-Start PX4 first (`docker compose -f docker-compose.skycrew.yml up -d px4`), then:
+Start PX4 first (`docker compose up -d px4`), then:
 
 ```powershell
 # Interactive HITL approval prompt (omitting --decision pauses and asks [y/N])
-docker compose -f docker-compose.skycrew.yml run --rm skycrew `
+docker compose run --rm skycrew `
   python -m skycrew.cli mission "Inspect north yard at 85m altitude" `
   --image /app/data/visdrone/VisDrone2019-DET-val/images/<IMAGE>.jpg
 ```
@@ -65,7 +65,7 @@ $env:PYTHONPATH = "src;."
 | :--- | :--- | :--- |
 | `SkyCrewConfigError` on startup | Missing key in `.env` / Secrets Manager | Populate required env var; never bypass validation |
 | LangSmith `403 Forbidden` | Key region mismatches `LANGSMITH_ENDPOINT` | Set `LANGSMITH_ENDPOINT` to APAC/EU/US matching the token |
-| `MavsdkFlightError: Timed out` | PX4 container missing `-d` / `eth0` or entrypoint rewrite | Ensure `docker-compose.skycrew.yml` uses `entrypoint: ["/opt/px4/bin/px4"]` |
+| `MavsdkFlightError: Timed out` | PX4 container missing `-d` / `eth0` or entrypoint rewrite | Ensure `docker-compose.yml` uses `entrypoint: ["/opt/px4/bin/px4"]` |
 | `401 Unauthorized` on `/sops/query` | Missing or mismatched `X-API-Key` header | Pass `X-API-Key: $SKYCREW_API_KEY` |
 | Gemini `429 RESOURCE_EXHAUSTED` | Free-tier RPM/RPD limit hit | Keep `--delay-s` >= 2.5s; resume from JSONL checkpoint |
 | `504 Gateway Timeout` on AWS HTTPS `/sops/query` | API Gateway HTTP API hard **30s** integration timeout exceeded (e.g. during Gemini 429 retry/backoff) | Fixed AWS HTTP API quota; keep `/sops/query` load small; use async `POST /missions` + polling for long missions |

@@ -1,5 +1,6 @@
 .env
 .env.*
+!.env.example
 data/
 .venv/
 venv/
@@ -7,12 +8,8 @@ venv/
 .pytest_cache/
 .pytest_tmp/
 .ruff_cache/
-frontend/
-src/drone_ops/
 tests/
-ros2/
-assets/
-postman/
+infra/
 __pycache__/
 **/__pycache__/
 *.pyc
