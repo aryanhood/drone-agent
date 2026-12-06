@@ -23,6 +23,7 @@ services:
     environment:
       - MAVSDK_ADDRESS=udpout://px4:14580
       - SKYCREW_API_KEY=${SKYCREW_API_KEY:-skycrew-local-compose-key}
+      - SKYCREW_DB_PATH=/app/data/flight_logs/skycrew.db
     ports:
       - "127.0.0.1:8000:8000"
     volumes:

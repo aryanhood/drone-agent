@@ -18,7 +18,7 @@ Multi-agent autonomous drone mission copilot that plans from aviation SOPs, enfo
 > - Measured and reported 40–50% VLM under-counting in dense scenes.
 
 ## What it does
-Operators enter a plain-English mission; the Planner LLM searches 65 synthetic SOPs and past mission memory in Pinecone to propose waypoints. Deterministic Python rules then check altitude, geofence, No-Fly Zones, battery, and wind, blocking violations or pausing high-risk flights for explicit `y/n` approval. Approved missions fly in headless PX4 SITL via MAVSDK with automatic Return-to-Launch on fault or abort, optional VLM frame inspection, and LangSmith tracing.
+Operators enter a plain-English mission in the **Mission Control Web UI** (served at `/` on FastAPI) or CLI; the Planner LLM searches 65 synthetic SOPs and past mission memory in Pinecone to propose waypoints. Deterministic Python rules then check altitude, geofence, No-Fly Zones, battery, and wind, blocking violations or pausing high-risk flights for explicit human approval (`Approve & Fly` / `y/n`). Approved missions fly in headless PX4 SITL via MAVSDK with automatic Return-to-Launch on fault or abort, optional VLM frame inspection, SQLite mission & site persistence, standards-compliant mission exports (QGC `.plan`, MAVLink WPL 110, GeoJSON, ROS 2 `nav_msgs/msg/Path`), a SHA-256 hash-chained audit ledger, and LangSmith tracing.
 
 ## Results
 
@@ -39,6 +39,7 @@ Operators enter a plain-English mission; the Planner LLM searches 65 synthetic S
 - **Tool use:** Planner LLM calls `search_sops`, `recall_mission_memory`, and `propose_mission_plan` before execution — [src/skycrew/agents/planner.py](src/skycrew/agents/planner.py)
 - **Observability and cost logging:** LangSmith APAC tracing plus per-call token and USD estimation on `/metrics` — [src/skycrew/telemetry_cost.py](src/skycrew/telemetry_cost.py)
 - **Human-in-the-loop safety:** Pure Python geofence/NFZ/ceiling gate plus LangGraph `interrupt()` and Auto-RTH — [src/skycrew/agents/safety.py](src/skycrew/agents/safety.py)
+- **Mission Control Web UI & Persistence:** React/TypeScript tactical airspace UI (`frontend/`), SQLite mission & site presets (`px4_sitl_yard`, `rotterdam_refinery`, `mojave_solar`, `singapore_port`), QGC/MAVLink/GeoJSON/ROS 2 exporters, and SHA-256 tamper-evident audit ledger — [src/skycrew/storage.py](src/skycrew/storage.py), [src/skycrew/exporters.py](src/skycrew/exporters.py)
 - **Cloud and production engineering:** ECS Fargate (`ap-south-1`), internal ALB, VPC Link HTTP API, `X-API-Key` auth, CI, and runbook — [infra/aws/main.tf](infra/aws/main.tf)
 
 ## Architecture
@@ -83,12 +84,14 @@ pip install -r requirements-skycrew.txt
 cp .env.example .env
 ```
 
-2. Start PX4 SITL and SkyCrew, then run the interactive demo against it:
+2. Start PX4 SITL and SkyCrew (serving the Mission Control Web UI at `http://127.0.0.1:8000`), then open the browser or run the interactive CLI demo against it:
 
 ```bash
 docker compose up -d --build
 python scripts/live_demo.py http://127.0.0.1:8000 "Fly a 1-waypoint inspection 30m north at 85m altitude and return home."
 ```
+
+For local UI development with hot reload (`npm --prefix frontend run dev` on port `5173`), run `npm --prefix frontend ci && npm --prefix frontend run build` when building static assets.
 
 3. Run offline tests and lint (`0` keys or PX4 required): `PYTHONPATH=src:. pytest tests/skycrew -v` and `ruff check src/skycrew tests/skycrew eval scripts`.
 
@@ -122,8 +125,9 @@ python scripts/live_demo.py http://127.0.0.1:8000 "Fly a 1-waypoint inspection 3
 ## Repo map, credits, and license
 
 ```text
-src/skycrew/        4-agent LangGraph, MAVSDK executor, safety, RAG, FastAPI app
-tests/skycrew/      58 offline unit & prompt-injection tests
+src/skycrew/        4-agent LangGraph, MAVSDK executor, safety, RAG, SQLite store, exporters, FastAPI app
+frontend/           React 19 + TypeScript + Vite Mission Control Web UI (served from FastAPI `/`)
+tests/skycrew/      Offline unit, prompt-injection, store, audit-ledger & exporter tests
 eval/               rag_eval.py (100 queries), vlm_bench.py (36 frames), load_test.py
 knowledge/sops/     65 synthetic aviation SOPs (SOP-001 .. SOP-065)
 infra/aws/          Terraform for ECS Fargate, internal ALB, VPC Link, HTTP API, Secrets
