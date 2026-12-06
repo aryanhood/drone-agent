@@ -1,0 +1,44 @@
+# Problems Hit and How We Fixed Them
+
+Real engineering issues encountered while building and verifying SkyCrew (never hidden or mocked around).
+
+---
+
+## Phase 1
+
+1. **`tests/skycrew/__init__.py` shadowed `src/skycrew` during `pytest` collection**
+   - *Symptom:* `ModuleNotFoundError: No module named 'skycrew.config'` when running `pytest tests/skycrew`.
+   - *Cause:* Adding `__init__.py` inside `tests/skycrew/` caused `pytest`'s prepended `tests/` import path to resolve `skycrew` to the test folder instead of `src/skycrew/`.
+   - *Fix:* Removed `tests/skycrew/__init__.py` so `PYTHONPATH=src` resolves `skycrew` unambiguously.
+
+---
+
+## Phase 2 (PX4 SITL + MAVSDK + Docker Compose + LangSmith)
+
+2. **`px4io/px4-sitl:v1.18.0` default entrypoint routed MAVLink to Windows host instead of Compose peers**
+   - *Symptom:* `MavsdkFlightError: Timed out after 30.0s waiting for PX4 autopilot at 'udpout://px4:14580'`, even though `docker stats` showed UDP traffic. Also interactive `pxh>` prompts spammed ~52 MB of stdout logs.
+   - *Cause:* `/opt/px4/bin/px4-entrypoint.sh` detects `host.docker.internal` (`192.168.65.254` on Docker Desktop) and runs `sed` on `px4-rc.mavlink` to force `-t 192.168.65.254`, sending MAVLink packets to the Windows host instead of the `skycrew-net` Docker bridge.
+   - *Fix:* Bypassed the entrypoint wrapper in `docker-compose.skycrew.yml` with `entrypoint: ["/opt/px4/bin/px4"]`, `command: ["-d"]` (daemon mode), and `PX4_NET_INTERFACE=eth0`, connecting SkyCrew by service name via `MAVSDK_ADDRESS=udpout://px4:14580`.
+
+3. **`mavsdk 4.3.0` `ConnectionResult` is an `IntEnum`**
+   - *Symptom:* `MavsdkFlightError: MAVSDK failed to open connection 'udpout://px4:14580': 0`.
+   - *Cause:* In `mavsdk 4.3.0` (Python 3.12), `str(ConnectionResult.SUCCESS)` evaluates to `"0"`, so `str(result).split(".")[-1] != "SUCCESS"` treated `SUCCESS` (`0`) as an error.
+   - *Fix:* Compared `result != ConnectionResult.SUCCESS` directly.
+
+4. **Windows Docker Desktop bind-mount permissions on `data/flight_logs`**
+   - *Symptom:* First run failed on `mkdir data: Access is denied`, and after creating the directory, the container hit `PermissionError: [Errno 13] Permission denied: 'data/flight_logs/phase2-px4-smoke.json'`.
+   - *Cause:* `D:\` inherited read-only (`RX`) ACLs for `BUILTIN\Users`, which Docker Desktop mapped into Linux as `dr-xr-xr-x`.
+   - *Fix:* Pre-created `data/flight_logs` and granted `BUILTIN\Users:(OI)(CI)M` on that runtime output folder.
+
+5. **`start_mission()` denied (`Switching to Mission is currently not available`) right after `takeoff()`**
+   - *Symptom:* `MissionError: DENIED; origin: start_mission()` immediately after `takeoff()`, followed milliseconds later in PX4 logs by `notify positive`.
+   - *Cause:* Two race conditions: (a) `takeoff()` initially returned at 80% altitude while PX4 was still in `FlightMode.TAKEOFF` rather than `FlightMode.HOLD`; and (b) PX4's `navigator` validates uploaded mission feasibility asynchronously right after `MISSION_ACK`.
+   - *Fix:* Updated `MavsdkClient.takeoff()` to wait until `relative_altitude_m >= alt_m * 0.85` **and** `telemetry.flight_mode() == FlightMode.HOLD`, and added a `1.0s` feasibility settle (with 1 retry) in `upload_and_start_mission()`.
+
+6. **`LANDED` log recorded `armed: True` before PX4 `COM_DISARM_LAND` completed**
+   - *Symptom:* First flight log emitted `LANDED` as soon as `ON_GROUND` and `alt_m <= 0.6`, 2 seconds before PX4 logged `Disarmed by landing`.
+   - *Fix:* Tightened `_wait_for_landing()` in `src/skycrew/agents/executor.py` to require `state == "ON_GROUND" and not tel.armed`, and added `LANDED_TIMEOUT_STILL_ARMED` if timeout expires while still armed on ground.
+
+7. **LangSmith 403 because the account is in the APAC region and the SDK defaulted to the US endpoint.**
+   - *Symptom:* `HTTPError('403 Client Error: Forbidden for url: https://api.smith.langchain.com/runs')`.
+   - *Fix:* Added `LANGSMITH_ENDPOINT` support in `src/skycrew/config.py` (`load_tracing_config()` + `verify_langsmith_connection()`) so APAC (`https://apac.api.smith.langchain.com`) and EU (`https://eu.api.smith.langchain.com`) keys fail loudly with a clear region-mismatch hint instead of silently dropping traces.

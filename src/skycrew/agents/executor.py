@@ -1,0 +1,384 @@
+"""Executor Agent — flies approved missions via MAVSDK with Auto-RTH fallback."""
+
+from __future__ import annotations
+
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from skycrew.models import GeoPoint, MissionPlan, SafetyDecision, TelemetryState
+from skycrew.sim.mavsdk_client import FlightClient
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+class FlightEvent(BaseModel):
+    """Single timestamped event in the flight execution log."""
+
+    timestamp: str
+    stage: str
+    detail: str
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class FlightLog(BaseModel):
+    """Persistent flight log capturing arm, takeoff, waypoints, RTH, and landing."""
+
+    mission_id: str
+    mavsdk_address: str
+    status: Literal[
+        "COMPLETED",
+        "AUTO_RTH_TRIGGERED",
+        "ABORTED_SAFETY",
+        "REJECTED_HITL",
+        "FAILED",
+    ]
+    rth_reason: str | None = None
+    started_at: str
+    ended_at: str
+    home: GeoPoint | None = None
+    waypoints_count: int
+    max_alt_m: float = 0.0
+    start_battery_pct: float | None = None
+    end_battery_pct: float | None = None
+    events: list[FlightEvent] = Field(default_factory=list)
+    telemetry_samples: list[TelemetryState] = Field(default_factory=list)
+
+
+def _write_log(log: FlightLog, log_dir: Path) -> Path:
+    log_dir.mkdir(parents=True, exist_ok=True)
+    out_path = log_dir / f"{log.mission_id}.json"
+    out_path.write_text(log.model_dump_json(indent=2), encoding="utf-8")
+    return out_path
+
+
+def _wait_for_landing(
+    client: FlightClient,
+    events: list[FlightEvent],
+    samples: list[TelemetryState],
+    max_alt_m: float,
+    timeout_s: float,
+    poll_interval_s: float,
+) -> tuple[float, float | None]:
+    deadline = time.monotonic() + timeout_s
+    last_battery: float | None = samples[-1].battery_pct if samples else None
+    last_tel: TelemetryState | None = None
+    while time.monotonic() < deadline:
+        tel = client.read_telemetry()
+        last_tel = tel
+        samples.append(tel)
+        max_alt_m = max(max_alt_m, tel.alt_m)
+        last_battery = tel.battery_pct
+        state = client.landed_state()
+        if state == "ON_GROUND" and not tel.armed:
+            events.append(
+                FlightEvent(
+                    timestamp=_utc_now(),
+                    stage="LANDED",
+                    detail="Aircraft returned home, landed, and disarmed",
+                    data={
+                        "alt_m": tel.alt_m,
+                        "battery_pct": tel.battery_pct,
+                        "armed": tel.armed,
+                        "mode": client.flight_mode(),
+                    },
+                )
+            )
+            return max_alt_m, last_battery
+        time.sleep(poll_interval_s)
+
+    last_state = client.landed_state()
+    if last_state == "ON_GROUND":
+        events.append(
+            FlightEvent(
+                timestamp=_utc_now(),
+                stage="LANDED_TIMEOUT_STILL_ARMED",
+                detail=f"Aircraft on ground but still armed after {timeout_s:.1f}s",
+                data={
+                    "alt_m": last_tel.alt_m if last_tel else None,
+                    "battery_pct": last_battery,
+                    "armed": last_tel.armed if last_tel else True,
+                },
+            )
+        )
+    else:
+        events.append(
+            FlightEvent(
+                timestamp=_utc_now(),
+                stage="RTH_LANDING_TIMEOUT",
+                detail=f"Did not confirm ON_GROUND + disarmed within {timeout_s:.1f}s",
+                data={"last_landed_state": last_state},
+            )
+        )
+    return max_alt_m, last_battery
+
+
+def execute_mission(
+    client: FlightClient,
+    plan: MissionPlan,
+    safety: SafetyDecision,
+    *,
+    human_approved: bool | None = None,
+    min_battery_rth_pct: float = 25.0,
+    poll_interval_s: float = 0.5,
+    mission_timeout_s: float = 180.0,
+    rth_timeout_s: float = 120.0,
+    log_dir: Path = Path("data/flight_logs"),
+) -> FlightLog:
+    """Execute an approved mission over MAVSDK with automatic Return-to-Launch fallback."""
+    started_at = _utc_now()
+    events: list[FlightEvent] = []
+    samples: list[TelemetryState] = []
+
+    if not safety.approved_to_fly:
+        events.append(
+            FlightEvent(
+                timestamp=_utc_now(),
+                stage="ABORTED_SAFETY",
+                detail="Mission blocked by deterministic Safety Agent; aircraft never armed",
+                data={"blocking_reasons": safety.blocking_reasons},
+            )
+        )
+        log = FlightLog(
+            mission_id=plan.mission_id,
+            mavsdk_address=client.address,
+            status="ABORTED_SAFETY",
+            started_at=started_at,
+            ended_at=_utc_now(),
+            waypoints_count=len(plan.waypoints),
+            events=events,
+        )
+        _write_log(log, log_dir)
+        return log
+
+    if safety.requires_human_approval and human_approved is not True:
+        events.append(
+            FlightEvent(
+                timestamp=_utc_now(),
+                stage="REJECTED_HITL",
+                detail="High-risk mission lacked human operator approval; aircraft never armed",
+                data={"high_risk_reasons": safety.high_risk_reasons},
+            )
+        )
+        log = FlightLog(
+            mission_id=plan.mission_id,
+            mavsdk_address=client.address,
+            status="REJECTED_HITL",
+            rth_reason="Operator did not approve high-risk mission",
+            started_at=started_at,
+            ended_at=_utc_now(),
+            waypoints_count=len(plan.waypoints),
+            events=events,
+        )
+        _write_log(log, log_dir)
+        return log
+
+    home: GeoPoint | None = None
+    start_battery: float | None = None
+    end_battery: float | None = None
+    max_alt_m = 0.0
+    rth_reason: str | None = None
+
+    try:
+        home = client.get_home()
+        preflight = client.read_telemetry()
+        samples.append(preflight)
+        start_battery = preflight.battery_pct
+        max_alt_m = max(max_alt_m, preflight.alt_m)
+        events.append(
+            FlightEvent(
+                timestamp=_utc_now(),
+                stage="PREFLIGHT_TELEMETRY",
+                detail="Connected to PX4 SITL and verified home/telemetry",
+                data={"home": home.model_dump(), "battery_pct": preflight.battery_pct},
+            )
+        )
+
+        # 1. Arm
+        client.arm()
+        events.append(
+            FlightEvent(
+                timestamp=_utc_now(),
+                stage="ARMED",
+                detail="Motors armed via MAVSDK",
+            )
+        )
+
+        # 2. Takeoff
+        takeoff_alt = min(plan.waypoints[0].alt_m, 15.0)
+        client.takeoff(takeoff_alt)
+        after_takeoff = client.read_telemetry()
+        samples.append(after_takeoff)
+        max_alt_m = max(max_alt_m, after_takeoff.alt_m)
+        events.append(
+            FlightEvent(
+                timestamp=_utc_now(),
+                stage="TAKEOFF_COMPLETE",
+                detail=f"Reached takeoff altitude {after_takeoff.alt_m:.1f}m",
+                data={"alt_m": after_takeoff.alt_m, "target_alt_m": takeoff_alt},
+            )
+        )
+
+        # 3. Upload & start mission
+        client.upload_and_start_mission(plan.waypoints)
+        events.append(
+            FlightEvent(
+                timestamp=_utc_now(),
+                stage="MISSION_STARTED",
+                detail=f"Uploaded and started {len(plan.waypoints)}-waypoint mission",
+                data={"waypoints_count": len(plan.waypoints)},
+            )
+        )
+
+        # 4. Monitor waypoints & watchdog Auto-RTH conditions
+        last_wp = -1
+        deadline = time.monotonic() + mission_timeout_s
+        while time.monotonic() < deadline:
+            tel = client.read_telemetry()
+            samples.append(tel)
+            max_alt_m = max(max_alt_m, tel.alt_m)
+            end_battery = tel.battery_pct
+
+            if not tel.link_ok:
+                rth_reason = "Telemetry link lost mid-flight"
+                break
+            if tel.battery_pct < min_battery_rth_pct:
+                rth_reason = f"Battery dropped to {tel.battery_pct:.1f}% (< {min_battery_rth_pct:.1f}% RTH floor)"
+                break
+
+            current, total = client.mission_progress()
+            if current > last_wp:
+                last_wp = current
+                events.append(
+                    FlightEvent(
+                        timestamp=_utc_now(),
+                        stage="WAYPOINT_PROGRESS",
+                        detail=f"Mission progress {current}/{total}",
+                        data={
+                            "current": current,
+                            "total": total,
+                            "lat": tel.position.lat,
+                            "lon": tel.position.lon,
+                            "alt_m": tel.alt_m,
+                            "battery_pct": tel.battery_pct,
+                        },
+                    )
+                )
+
+            if client.is_mission_finished():
+                events.append(
+                    FlightEvent(
+                        timestamp=_utc_now(),
+                        stage="WAYPOINTS_COMPLETE",
+                        detail=f"All {total} waypoints completed",
+                        data={"lat": tel.position.lat, "lon": tel.position.lon, "alt_m": tel.alt_m},
+                    )
+                )
+                break
+
+            time.sleep(poll_interval_s)
+        else:
+            rth_reason = f"Mission exceeded {mission_timeout_s:.1f}s timeout"
+
+        # 5. Return to launch (either Auto-RTH fallback or normal mission completion RTH)
+        if rth_reason is not None:
+            events.append(
+                FlightEvent(
+                    timestamp=_utc_now(),
+                    stage="AUTO_RTH_TRIGGERED",
+                    detail=f"Auto-RTH triggered: {rth_reason}",
+                    data={"reason": rth_reason},
+                )
+            )
+            client.return_to_launch()
+            max_alt_m, end_battery = _wait_for_landing(
+                client, events, samples, max_alt_m, rth_timeout_s, poll_interval_s
+            )
+            log = FlightLog(
+                mission_id=plan.mission_id,
+                mavsdk_address=client.address,
+                status="AUTO_RTH_TRIGGERED",
+                rth_reason=rth_reason,
+                started_at=started_at,
+                ended_at=_utc_now(),
+                home=home,
+                waypoints_count=len(plan.waypoints),
+                max_alt_m=round(max_alt_m, 2),
+                start_battery_pct=start_battery,
+                end_battery_pct=end_battery,
+                events=events,
+                telemetry_samples=samples,
+            )
+            _write_log(log, log_dir)
+            return log
+
+        client.return_to_launch()
+        events.append(
+            FlightEvent(
+                timestamp=_utc_now(),
+                stage="RTH_COMMANDED",
+                detail="Return-to-Launch commanded after mission completion",
+            )
+        )
+        max_alt_m, end_battery = _wait_for_landing(
+            client, events, samples, max_alt_m, rth_timeout_s, poll_interval_s
+        )
+        log = FlightLog(
+            mission_id=plan.mission_id,
+            mavsdk_address=client.address,
+            status="COMPLETED",
+            started_at=started_at,
+            ended_at=_utc_now(),
+            home=home,
+            waypoints_count=len(plan.waypoints),
+            max_alt_m=round(max_alt_m, 2),
+            start_battery_pct=start_battery,
+            end_battery_pct=end_battery,
+            events=events,
+            telemetry_samples=samples,
+        )
+        _write_log(log, log_dir)
+        return log
+
+    except Exception as exc:
+        rth_reason = f"In-flight exception: {exc}"
+        events.append(
+            FlightEvent(
+                timestamp=_utc_now(),
+                stage="AUTO_RTH_TRIGGERED",
+                detail=f"Exception triggered emergency Auto-RTH: {exc}",
+                data={"error": str(exc)},
+            )
+        )
+        try:
+            client.return_to_launch()
+        except Exception as rth_exc:
+            events.append(
+                FlightEvent(
+                    timestamp=_utc_now(),
+                    stage="RTH_ERROR",
+                    detail=f"return_to_launch() also failed: {rth_exc}",
+                )
+            )
+        log = FlightLog(
+            mission_id=plan.mission_id,
+            mavsdk_address=client.address,
+            status="FAILED",
+            rth_reason=rth_reason,
+            started_at=started_at,
+            ended_at=_utc_now(),
+            home=home,
+            waypoints_count=len(plan.waypoints),
+            max_alt_m=round(max_alt_m, 2),
+            start_battery_pct=start_battery,
+            end_battery_pct=end_battery,
+            events=events,
+            telemetry_samples=samples,
+        )
+        _write_log(log, log_dir)
+        raise

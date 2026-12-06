@@ -5,12 +5,14 @@ from __future__ import annotations
 import pytest
 
 from skycrew.config import (
+    DEFAULT_LANGSMITH_ENDPOINT,
     SkyCrewConfigError,
     load_config,
     load_executor_config,
     load_llm_config,
     load_rag_config,
     load_tracing_config,
+    verify_langsmith_connection,
 )
 
 
@@ -109,9 +111,51 @@ def test_tracing_config_requires_only_langsmith_key() -> None:
     cfg = load_tracing_config(env={"LANGSMITH_API_KEY": "ls-key"}, load_dotenv_file=False)
     assert cfg.langsmith_api_key == "ls-key"
     assert cfg.langsmith_project == "skycrew"
+    assert cfg.langsmith_endpoint == DEFAULT_LANGSMITH_ENDPOINT
 
     with pytest.raises(SkyCrewConfigError, match="LANGSMITH_API_KEY"):
         load_tracing_config(env={}, load_dotenv_file=False)
+
+
+def test_tracing_config_reads_apac_endpoint_and_rejects_bad_url() -> None:
+    cfg = load_tracing_config(
+        env={
+            "LANGSMITH_API_KEY": "ls-key",
+            "LANGSMITH_ENDPOINT": "https://apac.api.smith.langchain.com/",
+            "LANGSMITH_PROJECT": "Drone",
+        },
+        load_dotenv_file=False,
+    )
+    assert cfg.langsmith_endpoint == "https://apac.api.smith.langchain.com"
+    assert cfg.langsmith_project == "Drone"
+
+    with pytest.raises(SkyCrewConfigError, match="LANGSMITH_ENDPOINT"):
+        load_tracing_config(
+            env={"LANGSMITH_API_KEY": "ls-key", "LANGSMITH_ENDPOINT": "apac.api.smith.langchain.com"},
+            load_dotenv_file=False,
+        )
+
+
+def test_verify_langsmith_connection_fails_loudly_on_region_mismatch_and_redacts_key() -> None:
+    class _FailingClient:
+        def list_projects(self, limit: int = 1):
+            raise RuntimeError("403 Client Error: Forbidden (key=secret-abc-123)")
+
+    cfg = load_tracing_config(
+        env={
+            "LANGSMITH_API_KEY": "secret-abc-123",
+            "LANGSMITH_ENDPOINT": "https://api.smith.langchain.com",
+        },
+        load_dotenv_file=False,
+    )
+    with pytest.raises(SkyCrewConfigError) as exc_info:
+        verify_langsmith_connection(cfg, client=_FailingClient())
+
+    msg = str(exc_info.value)
+    assert "403 Client Error: Forbidden" in msg
+    assert "apac.api.smith.langchain.com" in msg
+    assert "secret-abc-123" not in msg
+    assert "<REDACTED>" in msg
 
 
 def test_load_config_scoped_required_subset_and_unknown_service() -> None:

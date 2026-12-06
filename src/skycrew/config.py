@@ -11,12 +11,13 @@ import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from dotenv import load_dotenv
 
 ServiceName = Literal["llm", "pinecone", "langsmith", "mavsdk"]
 ALL_SERVICES: tuple[ServiceName, ...] = ("llm", "pinecone", "langsmith", "mavsdk")
+DEFAULT_LANGSMITH_ENDPOINT = "https://api.smith.langchain.com"
 
 
 class SkyCrewConfigError(RuntimeError):
@@ -56,6 +57,7 @@ class TracingConfig:
 
     langsmith_api_key: str
     langsmith_project: str
+    langsmith_endpoint: str = DEFAULT_LANGSMITH_ENDPOINT
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +79,7 @@ class SkyCrewConfig:
     langsmith_api_key: str
     langsmith_project: str
     mavsdk_address: str
+    langsmith_endpoint: str = DEFAULT_LANGSMITH_ENDPOINT
     max_altitude_m: float = 120.0
     min_battery_pct: float = 30.0
     high_risk_altitude_m: float = 80.0
@@ -205,22 +208,57 @@ def load_rag_config(
     return RagConfig(pinecone_api_key=pinecone_api_key, pinecone_index=pinecone_index)
 
 
+def _resolve_langsmith_endpoint(source: Mapping[str, str], errors: list[str]) -> str:
+    raw = (
+        _get_str(source, "LANGSMITH_ENDPOINT")
+        or _get_str(source, "LANGCHAIN_ENDPOINT")
+        or DEFAULT_LANGSMITH_ENDPOINT
+    ).rstrip("/")
+    if not (raw.startswith("https://") or raw.startswith("http://")):
+        errors.append(
+            f"- LANGSMITH_ENDPOINT: invalid URL '{raw}' (must start with https:// or http://)"
+        )
+    return raw
+
+
 def load_tracing_config(
     env: Mapping[str, str] | None = None,
     *,
     load_dotenv_file: bool = True,
 ) -> TracingConfig:
-    """Validate only LangSmith tracing credentials (LANGSMITH_API_KEY, LANGSMITH_PROJECT)."""
+    """Validate LangSmith tracing credentials and endpoint."""
     source = _resolve_env(env, load_dotenv_file=load_dotenv_file)
     errors: list[str] = []
     langsmith_api_key = _get_str(source, "LANGSMITH_API_KEY")
     if not langsmith_api_key:
         errors.append("- LANGSMITH_API_KEY: required for LangSmith agent tracing (no silent disable)")
+    langsmith_endpoint = _resolve_langsmith_endpoint(source, errors)
     _raise_if_errors(errors)
     return TracingConfig(
         langsmith_api_key=langsmith_api_key,
         langsmith_project=_get_str(source, "LANGSMITH_PROJECT", "skycrew"),
+        langsmith_endpoint=langsmith_endpoint,
     )
+
+
+def verify_langsmith_connection(cfg: TracingConfig, *, client: Any | None = None) -> None:
+    """Verify LangSmith key matches the configured region endpoint; fail loudly on 403/errors."""
+    if client is None:
+        from langsmith import Client
+
+        client = Client(api_key=cfg.langsmith_api_key, api_url=cfg.langsmith_endpoint)
+    try:
+        list(client.list_projects(limit=1))
+    except Exception as exc:
+        safe_err = str(exc)
+        if cfg.langsmith_api_key:
+            safe_err = safe_err.replace(cfg.langsmith_api_key, "<REDACTED>")
+        raise SkyCrewConfigError(
+            "LangSmith connection check failed (verify LANGSMITH_API_KEY matches "
+            f"LANGSMITH_ENDPOINT='{cfg.langsmith_endpoint}'; US=api.smith.langchain.com, "
+            f"EU=eu.api.smith.langchain.com, APAC=apac.api.smith.langchain.com). "
+            f"Real error: {type(exc).__name__}: {safe_err}"
+        ) from exc
 
 
 def load_executor_config(
@@ -264,6 +302,7 @@ def load_config(
     pinecone_index = _get_str(source, "PINECONE_INDEX", "skycrew-sops")
     langsmith_api_key = _get_str(source, "LANGSMITH_API_KEY")
     langsmith_project = _get_str(source, "LANGSMITH_PROJECT", "skycrew")
+    langsmith_endpoint = _resolve_langsmith_endpoint(source, errors)
     mavsdk_address = _get_str(source, "MAVSDK_ADDRESS")
 
     if "llm" in selected and not gemini_api_key:
@@ -296,6 +335,7 @@ def load_config(
         pinecone_index=pinecone_index,
         langsmith_api_key=langsmith_api_key,
         langsmith_project=langsmith_project,
+        langsmith_endpoint=langsmith_endpoint,
         mavsdk_address=mavsdk_address,
         max_altitude_m=safety.max_altitude_m,
         min_battery_pct=safety.min_battery_pct,
