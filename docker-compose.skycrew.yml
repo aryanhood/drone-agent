@@ -18,10 +18,14 @@ services:
     container_name: skycrew-app
     depends_on:
       - px4
+    env_file:
+      - .env
     environment:
       - MAVSDK_ADDRESS=udpout://px4:14580
     volumes:
       - ./data/flight_logs:/app/data/flight_logs
+      - ./data/visdrone:/app/data/visdrone:ro
+      - ./eval:/app/eval:ro
     networks:
       - skycrew-net
     mem_limit: 1536m

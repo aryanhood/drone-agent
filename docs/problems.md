@@ -54,3 +54,16 @@ Real engineering issues encountered while building and verifying SkyCrew (never 
 9. **Groundedness initially coupled to accuracy in `eval/rag_eval.py`**
    - *Symptom:* `grounded` originally checked `accurate and valid_expected_citation and len(fabricated_citations) == 0`, coupling citation faithfulness to literal fact-token matching.
    - *Fix:* Decoupled `grounded` (`valid_expected_citation and len(fabricated_citations) == 0`) from `accurate` (`fact_match and not abstained`). Re-scoring the frozen, untuned 100-query outputs shows `overall_accuracy_pct = 96.0%` (preserving all 4 misses `Q-004`, `Q-013`, `Q-024`, `Q-031`) and `overall_grounded_pct = 100.0%` independently.
+
+---
+
+## Phase 4 & 5 (VisDrone VLM Benchmark + 4-Agent LangGraph CLI)
+
+10. **Windows 64-bit `GetProcessMemoryInfo` returned `0.0 MB` RSS in `eval/vlm_bench.py`**
+    - *Symptom:* Initial VLM benchmark printed `"client_rss_mb": 0.0` on Windows 11.
+    - *Cause:* `ctypes.windll.kernel32.GetCurrentProcess()` defaults to a 32-bit `c_int` return type, truncating the 64-bit `HANDLE` when passed to `GetProcessMemoryInfo`.
+    - *Fix:* Set `GetCurrentProcess.restype = ctypes.wintypes.HANDLE` and typed `K32GetProcessMemoryInfo` argtypes in `src/skycrew/agents/perception.py`, yielding real `81.58 MB` client RSS.
+
+11. **VLM systematically under-counts dense crowds and misses objects in darker sparse scenes**
+    - *Observation:* On 36 VisDrone2019-DET-val images (resized to max 1024px), `gemini-3.5-flash-lite` achieved 0% invalid JSON (`36/36` valid) but showed `-45.5` overall signed bias (`total_mae = 99.0` on `bright_crowded`, `80.33` on `darker_crowded`, and `76.92%` presence recall on `darker_sparse` vs `100.0%` on `bright_sparse`).
+    - *Takeaway:* Remote VLM works reliably for scene-level triage and sparse counts (`1.44`–`1.89` MAE), whereas exact dense object counting requires a dedicated detector (e.g., YOLO) rather than raw VLM prompting. *(Reported honestly without post-hoc tuning.)*
