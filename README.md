@@ -2,12 +2,20 @@
 
 Multi-agent autonomous drone mission copilot that plans from aviation SOPs, enforces deterministic Python safety rules, pauses for human approval, and flies headless PX4 SITL on AWS.
 
-![CI](https://img.shields.io/badge/CI-GitHub_Actions-2088FF.svg)
+[![CI](https://github.com/<YOUR_USERNAME>/<YOUR_REPO>/actions/workflows/skycrew-ci.yml/badge.svg?branch=main)](https://github.com/<YOUR_USERNAME>/<YOUR_REPO>/actions/workflows/skycrew-ci.yml)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB.svg)
 
+> The AWS stack is switched off between demos; `terraform -chdir=infra/aws apply` brings it back in about 10 minutes.
+
 ![SkyCrew live AWS mission demo](docs/demo.gif)
-*Live run of `scripts/live_demo.py` against the AWS HTTPS endpoint: plain-English prompt, Planner citations, `HIGH` risk HITL approval (`y`), PX4 takeoff to `85m`, Return-to-Launch, and LangSmith trace ID.*
+*Replay of a real run against AWS, rendered from the captured terminal output.*
+
+> **Highlights**
+> - Four cooperating agents plus a real headless PX4 flight live on AWS.
+> - Deterministic Python safety guardrails and human `y/N` approval.
+> - Every run traced in LangSmith, 58 offline tests, and GitHub Actions CI.
+> - Measured and reported 40–50% VLM under-counting in dense scenes.
 
 ## What it does
 Operators enter a plain-English mission; the Planner LLM searches 65 synthetic SOPs and past mission memory in Pinecone to propose waypoints. Deterministic Python rules then check altitude, geofence, No-Fly Zones, battery, and wind, blocking violations or pausing high-risk flights for explicit `y/n` approval. Approved missions fly in headless PX4 SITL via MAVSDK with automatic Return-to-Launch on fault or abort, optional VLM frame inspection, and LangSmith tracing.
@@ -18,10 +26,10 @@ Operators enter a plain-English mission; the Planner LLM searches 65 synthetic S
 |---|---|---|
 | Unit tests & lint | **58/58 passed**, **0 ruff errors** | Offline suite (`pytest tests/skycrew`); includes 3 prompt-injection defense tests |
 | RAG eval (`eval/rag_eval.py`) | **96.0% accuracy**, **100.0% recall@5**, **100.0% grounded**, `1568.5 ms` median | 100 AI-written queries (90 answerable / 10 unanswerable); 4 misses kept; optimistic sanity check |
-| VLM overall (`eval/vlm_bench.py`) | **0.0% invalid JSON** (`36/36`), **94.92% recall**, `p50=2374.6 ms`, `p95=4701.3 ms` | Remote `gemini-3.5-flash-lite` on 36 VisDrone frames (max `1024 px`, 0 retries, `81.58 MB` client RSS) |
-| VLM by slice (9 imgs each) | `bright_sparse`: MAE `1.44` (100% rec); `darker_sparse`: MAE `1.89` (`76.92%` rec) | Crowded slices under-count heavily: `bright_crowded` MAE `99.0` (`p95=18.18 s` from 1 spike); `darker_crowded` MAE `80.33` |
+| VLM overall (`eval/vlm_bench.py`) | **0.0% invalid JSON** (`36/36`), **94.92% presence recall**, `p50=2374.6 ms`, `p95=4701.3 ms` | Remote `gemini-3.5-flash-lite` on 36 VisDrone frames (max `1024 px`, 0 retries, `81.58 MB` client RSS) |
+| VLM by slice (9 imgs each) | `bright_sparse`: MAE `1.44` (`100%` presence recall); `darker_sparse`: MAE `1.89` (`76.92%` presence recall) | Crowded slices under-count: `bright_crowded` MAE `99.0` (`p95=18.18 s` from 1 spike); `darker_crowded` MAE `80.33` |
 | Headless PX4 SITL flights | `30.15 m` (local), `85.28 m` (AWS), `200 m` blocked before arming | Includes threshold-triggered sim battery Auto-RTH and real mid-flight operator-abort Auto-RTH |
-| Docker RAM (`docker stats`) | **115.9 MiB total** (`skycrew-px4` `12.38 MiB` + `skycrew-app` `103.5 MiB`) | Well under the 4 GB cap |
+| Docker RAM (`docker stats`) | **115.9 MiB total** (`skycrew-px4` `12.38 MiB` + `skycrew-app` `103.5 MiB`) | Measured across both running Compose containers (`< 4 GB` limit) |
 | AWS HTTPS load test (`ap-south-1`) | `/health`: **50/50** (`p50=432 ms`, `p95=1668 ms`); `/sops/query`: **10/10** (`0` `504`s, `p50=1376 ms`, `p95=1983 ms`) | Live ECS Fargate task via API Gateway HTTP API + VPC Link + internal ALB (`148.17 MB` server RSS) |
 
 ## What this demonstrates
@@ -54,30 +62,37 @@ flowchart LR
 ```
 
 ## Demo
-Demo video: [link coming]
-
 ![LangSmith APAC trace](docs/screenshots/langsmith-trace.png)
 ![ECS Fargate running containers](docs/screenshots/ecs-running.png)
 ![CloudWatch dual-container logs](docs/screenshots/cloudwatch-logs.png)
 
 ## Quick start
-Run locally with Docker Compose (requires `.env` keys from [.env.example](.env.example)):
+1. Create a virtual environment, install dependencies, and add your keys (`GEMINI_API_KEY`, `PINECONE_API_KEY`, `LANGSMITH_API_KEY`, `SKYCREW_API_KEY`):
 
 ```powershell
-Copy-Item .env.example .env   # add GEMINI_API_KEY, PINECONE_API_KEY, LANGSMITH_API_KEY, SKYCREW_API_KEY
+# Windows (PowerShell)
+python -m venv .venv; .\.venv\Scripts\Activate.ps1
+pip install -r requirements-skycrew.txt
+Copy-Item .env.example .env
+```
+
+```bash
+# macOS / Linux
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-skycrew.txt
+cp .env.example .env
+```
+
+2. Start PX4 SITL and SkyCrew, then run the interactive demo against it:
+
+```bash
 docker compose up -d --build
-.\.venv\Scripts\python.exe scripts/live_demo.py http://127.0.0.1:8000 "Inspect north yard at 85m"
+python scripts/live_demo.py http://127.0.0.1:8000 "Fly a 1-waypoint inspection 30m north at 85m altitude and return home."
 ```
 
-Run offline unit tests and lint (`0` keys or PX4 required):
+3. Run offline tests and lint (`0` keys or PX4 required): `PYTHONPATH=src:. pytest tests/skycrew -v` and `ruff check src/skycrew tests/skycrew eval scripts`.
 
-```powershell
-$env:PYTHONPATH = "src;."
-.\.venv\Scripts\python.exe -m pytest tests/skycrew -v
-.\.venv\Scripts\python.exe -m ruff check src/skycrew tests/skycrew eval scripts
-```
-
-**Deploy to AWS (`ap-south-1`):** Run `terraform -chdir=infra/aws init` and apply the two ECR repos plus empty `skycrew/prod/secrets` shell first, push `linux/amd64` `skycrew:latest` and `skycrew-px4:v1.18.0` to `<AWS_ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com`, populate the 4 keys in Secrets Manager out-of-band, then run `terraform -chdir=infra/aws apply` (and `terraform -chdir=infra/aws destroy` when done).
+**Deploy to AWS (`ap-south-1`):** Run `terraform -chdir=infra/aws init` and apply `aws_ecr_repository.skycrew`, `aws_ecr_repository.px4`, and `aws_secretsmanager_secret.app_secrets`, push `linux/amd64` `skycrew:latest` and `skycrew-px4:v1.18.0` to `<AWS_ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com`, populate the 4 keys in Secrets Manager, then run `terraform -chdir=infra/aws apply` (and `terraform -chdir=infra/aws destroy` when done).
 
 ## Engineering decisions
 - **Deterministic safety LLM cannot override:** Polygon NFZs, flight-leg intersections, 120 m AGL ceiling, and battery/wind floors run in pure Python ([safety.py](src/skycrew/agents/safety.py)) after planning.
@@ -97,12 +112,12 @@ $env:PYTHONPATH = "src;."
 8. **CloudFront verification hold & cross-region Pinecone:** Switched to API Gateway HTTP API + internal ALB and documented `us-east-1` Pinecone latency in [docs/problems.md](docs/problems.md).
 
 ## Scope and honesty
-- All 65 SOPs are synthetic and the 96% RAG eval uses 100 AI-written queries, making it an optimistic pipeline check rather than operational accuracy.
-- Headless PX4 SIH has no camera sensor, so the Perception VLM runs on stored VisDrone frames (`"darker"` is brightness-sorted, not true night; safety never uses VLM output).
-- Evaluated in simulation only (not real drones); PX4 SIH battery drains unrealistically fast, so `--min-battery-rth` is paired with a real operator-abort RTH test.
-- The VLM benchmark covers a small 36-image sample with high count error in dense crowds (`-45.5` overall bias).
-- API Gateway HTTP API enforces a hard 30 s integration limit; long missions avoid timeouts via async `POST /missions` (`202`) + polling, though slow synchronous `/sops/query` calls could time out.
-- Mission state and LangGraph `MemorySaver` checkpoints reside in process memory and reset if the ECS container restarts.
+- All 65 SOPs are synthetic and the 96% RAG eval uses 100 AI-written queries (optimistic sanity check, not real-world accuracy).
+- Headless PX4 SIH has no camera sensor, so the Perception VLM runs on stored VisDrone frames (`"darker"` is brightness-sorted, not night; safety never uses VLM output).
+- Evaluated in simulation only (not real drones); PX4 SIH battery drains fast, so `--min-battery-rth` is paired with a real operator-abort RTH test.
+- The VLM benchmark uses a 36-image sample (`-45.5` overall bias, 40–50% under-counting in dense scenes).
+- API Gateway enforces a hard 30 s limit (async `POST /missions` avoids timeouts; slow `/sops/query` calls could hit `504`), and in-memory mission state resets on container restart.
+- Deployed with a dedicated IAM user on broad managed policies (`PowerUserAccess`, `IAMFullAccess`); a production setup would use least-privilege roles.
 
 ## Repo map, credits, and license
 
