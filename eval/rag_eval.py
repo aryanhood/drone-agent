@@ -41,7 +41,7 @@ def score_query_result(item: dict[str, Any], rag_answer: RagAnswer) -> dict[str,
         valid_expected_citation = any(
             (src in cited_set and src in retrieved_set) for src in expected_sources
         )
-        grounded = accurate and valid_expected_citation and len(fabricated_citations) == 0
+        grounded = valid_expected_citation and len(fabricated_citations) == 0
     else:
         retrieval_hit = False
         fact_match = rag_answer.abstained

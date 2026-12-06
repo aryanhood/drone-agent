@@ -221,3 +221,28 @@ def test_midflight_exception_attempts_rth_and_reraises(tmp_path: Path) -> None:
         )
     assert client.rth_called is True
     assert (tmp_path / "msn-test-exec.json").exists()
+
+
+def test_operator_abort_midflight_triggers_auto_rth(tmp_path: Path) -> None:
+    client = _FakeFlightClient(scenario="normal")
+    calls = 0
+
+    def _abort_on_second_poll() -> bool:
+        nonlocal calls
+        calls += 1
+        return calls >= 2
+
+    log = execute_mission(
+        client,
+        _plan(),
+        _approved_low_risk(),
+        abort_signal=_abort_on_second_poll,
+        poll_interval_s=0.0,
+        log_dir=tmp_path,
+    )
+    assert log.status == "AUTO_RTH_TRIGGERED"
+    assert log.rth_reason == "Operator aborted/rejected mission mid-flight"
+    assert client.rth_called is True
+    stages = [e.stage for e in log.events]
+    assert "AUTO_RTH_TRIGGERED" in stages
+    assert "LANDED" in stages

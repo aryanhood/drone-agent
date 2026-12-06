@@ -180,6 +180,43 @@ def test_groundedness_rejects_fabricated_citations_and_handles_abstention() -> N
     assert summary["fabricated_citation_queries"] == 1
 
 
+def test_groundedness_is_independent_of_accuracy() -> None:
+    item = {
+        "id": "Q-004",
+        "query": "Max transit speed?",
+        "answerable": True,
+        "expected_sources": ["SOP-003"],
+        "expected_facts": ["10 m/s", "8 km"],
+    }
+    # Case 1: Fact-incomplete (accurate=False) yet cites retrieved expected SOP-003 -> grounded=True
+    partial_but_grounded = score_query_result(
+        item,
+        RagAnswer(
+            query="Max transit speed?",
+            answer="Max transit speed is 10 m/s [SOP-003].",
+            citations=["SOP-003"],
+            retrieved_sources=["SOP-003", "SOP-002"],
+            abstained=False,
+        ),
+    )
+    assert partial_but_grounded["accurate"] is False
+    assert partial_but_grounded["grounded"] is True
+
+    # Case 2: All facts present (accurate=True) yet omits citation -> grounded=False
+    accurate_but_uncited = score_query_result(
+        item,
+        RagAnswer(
+            query="Max transit speed?",
+            answer="Within 8 km of Class C/D airports, max transit speed is 10 m/s.",
+            citations=[],
+            retrieved_sources=["SOP-003"],
+            abstained=False,
+        ),
+    )
+    assert accurate_but_uncited["accurate"] is True
+    assert accurate_but_uncited["grounded"] is False
+
+
 def test_rag_assistant_passes_retrieved_context_to_generator(tmp_path: Path) -> None:
     fake_index = _FakeIndex()
     store = PineconeStore(index_client=fake_index, embedder=_FakeEmbedder())

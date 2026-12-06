@@ -1,0 +1,1395 @@
+{
+  "mission_id": "phase2-px4-operator-abort",
+  "mavsdk_address": "udpout://px4:14580",
+  "status": "AUTO_RTH_TRIGGERED",
+  "rth_reason": "Operator aborted/rejected mission mid-flight",
+  "started_at": "2026-12-06T11:29:57.972+00:00",
+  "ended_at": "2026-12-06T11:31:09.626+00:00",
+  "home": {
+    "lat": 47.3977429,
+    "lon": 8.5455943
+  },
+  "waypoints_count": 2,
+  "max_alt_m": 29.7,
+  "start_battery_pct": 100.0,
+  "end_battery_pct": 70.0,
+  "events": [
+    {
+      "timestamp": "2026-12-06T11:29:57.973+00:00",
+      "stage": "PREFLIGHT_TELEMETRY",
+      "detail": "Connected to PX4 SITL and verified home/telemetry",
+      "data": {
+        "home": {
+          "lat": 47.3977429,
+          "lon": 8.5455943
+        },
+        "battery_pct": 100.0
+      }
+    },
+    {
+      "timestamp": "2026-12-06T11:29:57.982+00:00",
+      "stage": "ARMED",
+      "detail": "Motors armed via MAVSDK",
+      "data": {}
+    },
+    {
+      "timestamp": "2026-12-06T11:30:16.012+00:00",
+      "stage": "TAKEOFF_COMPLETE",
+      "detail": "Reached takeoff altitude 14.4m",
+      "data": {
+        "alt_m": 14.385,
+        "target_alt_m": 15.0
+      }
+    },
+    {
+      "timestamp": "2026-12-06T11:30:17.058+00:00",
+      "stage": "MISSION_STARTED",
+      "detail": "Uploaded and started 2-waypoint mission",
+      "data": {
+        "waypoints_count": 2
+      }
+    },
+    {
+      "timestamp": "2026-12-06T11:30:17.058+00:00",
+      "stage": "WAYPOINT_PROGRESS",
+      "detail": "Mission progress 0/2",
+      "data": {
+        "current": 0,
+        "total": 2,
+        "lat": 47.3977442,
+        "lon": 8.5455952,
+        "alt_m": 14.571,
+        "battery_pct": 74.0
+      }
+    },
+    {
+      "timestamp": "2026-12-06T11:30:22.064+00:00",
+      "stage": "AUTO_RTH_TRIGGERED",
+      "detail": "Auto-RTH triggered: Operator aborted/rejected mission mid-flight",
+      "data": {
+        "reason": "Operator aborted/rejected mission mid-flight"
+      }
+    },
+    {
+      "timestamp": "2026-12-06T11:31:09.625+00:00",
+      "stage": "LANDED",
+      "detail": "Aircraft returned home, landed, and disarmed",
+      "data": {
+        "alt_m": -0.08,
+        "battery_pct": 70.0,
+        "armed": false,
+        "mode": "MISSION"
+      }
+    }
+  ],
+  "telemetry_samples": [
+    {
+      "position": {
+        "lat": 47.397743399999996,
+        "lon": 8.545594
+      },
+      "alt_m": -0.012,
+      "battery_pct": 100.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": false
+    },
+    {
+      "position": {
+        "lat": 47.3977437,
+        "lon": 8.545596
+      },
+      "alt_m": 14.385,
+      "battery_pct": 74.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977442,
+        "lon": 8.5455952
+      },
+      "alt_m": 14.571,
+      "battery_pct": 74.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397744499999995,
+        "lon": 8.545593499999999
+      },
+      "alt_m": 14.59,
+      "battery_pct": 74.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397746399999996,
+        "lon": 8.5455914
+      },
+      "alt_m": 14.626,
+      "battery_pct": 71.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397752499999996,
+        "lon": 8.545589999999999
+      },
+      "alt_m": 14.69,
+      "battery_pct": 71.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397763399999995,
+        "lon": 8.5455898
+      },
+      "alt_m": 14.733,
+      "battery_pct": 71.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977765,
+        "lon": 8.5455914
+      },
+      "alt_m": 14.758,
+      "battery_pct": 71.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977918,
+        "lon": 8.545594699999999
+      },
+      "alt_m": 14.75,
+      "battery_pct": 67.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397807199999995,
+        "lon": 8.5455969
+      },
+      "alt_m": 14.725,
+      "battery_pct": 67.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978237,
+        "lon": 8.5455975
+      },
+      "alt_m": 14.715,
+      "battery_pct": 67.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978404,
+        "lon": 8.5455971
+      },
+      "alt_m": 14.714,
+      "battery_pct": 67.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978573,
+        "lon": 8.545596
+      },
+      "alt_m": 14.746,
+      "battery_pct": 64.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397858199999995,
+        "lon": 8.5455959
+      },
+      "alt_m": 14.745,
+      "battery_pct": 64.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397875299999995,
+        "lon": 8.5455952
+      },
+      "alt_m": 14.764,
+      "battery_pct": 64.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978926,
+        "lon": 8.5455937
+      },
+      "alt_m": 14.978,
+      "battery_pct": 64.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3979059,
+        "lon": 8.5455915
+      },
+      "alt_m": 15.381,
+      "battery_pct": 64.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3979147,
+        "lon": 8.5455893
+      },
+      "alt_m": 15.996,
+      "battery_pct": 64.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3979193,
+        "lon": 8.545585899999999
+      },
+      "alt_m": 16.848,
+      "battery_pct": 61.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3979193,
+        "lon": 8.545582399999999
+      },
+      "alt_m": 17.968,
+      "battery_pct": 61.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3979152,
+        "lon": 8.5455806
+      },
+      "alt_m": 19.198,
+      "battery_pct": 61.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3979092,
+        "lon": 8.5455817
+      },
+      "alt_m": 20.448,
+      "battery_pct": 61.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3979018,
+        "lon": 8.5455839
+      },
+      "alt_m": 21.741,
+      "battery_pct": 57.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978944,
+        "lon": 8.5455866
+      },
+      "alt_m": 22.978,
+      "battery_pct": 57.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397887499999996,
+        "lon": 8.5455885
+      },
+      "alt_m": 24.241,
+      "battery_pct": 57.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978816,
+        "lon": 8.545588799999999
+      },
+      "alt_m": 25.502,
+      "battery_pct": 57.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978782,
+        "lon": 8.545588
+      },
+      "alt_m": 26.567,
+      "battery_pct": 54.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978762,
+        "lon": 8.5455879
+      },
+      "alt_m": 27.329,
+      "battery_pct": 54.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397873999999995,
+        "lon": 8.545588799999999
+      },
+      "alt_m": 27.951,
+      "battery_pct": 54.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978713,
+        "lon": 8.5455889
+      },
+      "alt_m": 28.431,
+      "battery_pct": 54.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978684,
+        "lon": 8.5455881
+      },
+      "alt_m": 28.798,
+      "battery_pct": 54.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397865599999996,
+        "lon": 8.5455878
+      },
+      "alt_m": 29.079,
+      "battery_pct": 51.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978633,
+        "lon": 8.5455879
+      },
+      "alt_m": 29.295,
+      "battery_pct": 51.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978611,
+        "lon": 8.5455869
+      },
+      "alt_m": 29.455,
+      "battery_pct": 51.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978567,
+        "lon": 8.545585899999999
+      },
+      "alt_m": 29.578,
+      "battery_pct": 51.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978483,
+        "lon": 8.5455857
+      },
+      "alt_m": 29.654,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397836,
+        "lon": 8.5455849
+      },
+      "alt_m": 29.691,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978216,
+        "lon": 8.5455838
+      },
+      "alt_m": 29.701,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3978062,
+        "lon": 8.5455837
+      },
+      "alt_m": 29.478,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977918,
+        "lon": 8.5455845
+      },
+      "alt_m": 28.982,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977785,
+        "lon": 8.545586199999999
+      },
+      "alt_m": 28.315,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977691,
+        "lon": 8.5455885
+      },
+      "alt_m": 27.68,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397762799999995,
+        "lon": 8.5455908
+      },
+      "alt_m": 27.015,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977576,
+        "lon": 8.5455928
+      },
+      "alt_m": 26.359,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977529,
+        "lon": 8.5455949
+      },
+      "alt_m": 25.734,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977486,
+        "lon": 8.5455968
+      },
+      "alt_m": 25.039,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977448,
+        "lon": 8.545598199999999
+      },
+      "alt_m": 24.388,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977418,
+        "lon": 8.545599
+      },
+      "alt_m": 23.68,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397739699999995,
+        "lon": 8.5455991
+      },
+      "alt_m": 23.022,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977381,
+        "lon": 8.5455988
+      },
+      "alt_m": 22.36,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397736599999995,
+        "lon": 8.5455986
+      },
+      "alt_m": 21.746,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977352,
+        "lon": 8.5455992
+      },
+      "alt_m": 21.109,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977339,
+        "lon": 8.5456007
+      },
+      "alt_m": 20.457,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977329,
+        "lon": 8.5456025
+      },
+      "alt_m": 19.812,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977323,
+        "lon": 8.5456041
+      },
+      "alt_m": 19.186,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977322,
+        "lon": 8.545604899999999
+      },
+      "alt_m": 18.507,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977326,
+        "lon": 8.5456057
+      },
+      "alt_m": 17.855,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977332,
+        "lon": 8.545606099999999
+      },
+      "alt_m": 17.213,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397734,
+        "lon": 8.545606
+      },
+      "alt_m": 16.514,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397734899999996,
+        "lon": 8.5456051
+      },
+      "alt_m": 15.846,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977358,
+        "lon": 8.545604299999999
+      },
+      "alt_m": 15.162,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397736599999995,
+        "lon": 8.5456032
+      },
+      "alt_m": 14.452,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977375,
+        "lon": 8.5456013
+      },
+      "alt_m": 13.785,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397738499999996,
+        "lon": 8.5456
+      },
+      "alt_m": 13.102,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977393,
+        "lon": 8.5455992
+      },
+      "alt_m": 12.406,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977398,
+        "lon": 8.5455992
+      },
+      "alt_m": 11.735,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977402,
+        "lon": 8.5455994
+      },
+      "alt_m": 11.077,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977406,
+        "lon": 8.5455984
+      },
+      "alt_m": 10.41,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977408,
+        "lon": 8.545597299999999
+      },
+      "alt_m": 9.743,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977408,
+        "lon": 8.5455958
+      },
+      "alt_m": 9.09,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977411,
+        "lon": 8.5455939
+      },
+      "alt_m": 8.447,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977414,
+        "lon": 8.5455924
+      },
+      "alt_m": 7.841,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977419,
+        "lon": 8.5455908
+      },
+      "alt_m": 7.269,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977425,
+        "lon": 8.545589099999999
+      },
+      "alt_m": 6.767,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397743,
+        "lon": 8.5455872
+      },
+      "alt_m": 6.29,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977435,
+        "lon": 8.5455857
+      },
+      "alt_m": 5.875,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977438,
+        "lon": 8.5455846
+      },
+      "alt_m": 5.477,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977441,
+        "lon": 8.5455843
+      },
+      "alt_m": 5.099,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977443,
+        "lon": 8.5455842
+      },
+      "alt_m": 4.766,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977444,
+        "lon": 8.5455841
+      },
+      "alt_m": 4.434,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977444,
+        "lon": 8.5455846
+      },
+      "alt_m": 4.156,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977443,
+        "lon": 8.5455845
+      },
+      "alt_m": 3.907,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397743999999996,
+        "lon": 8.5455844
+      },
+      "alt_m": 3.62,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397743899999995,
+        "lon": 8.5455849
+      },
+      "alt_m": 3.342,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397743999999996,
+        "lon": 8.5455855
+      },
+      "alt_m": 3.06,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977441,
+        "lon": 8.5455863
+      },
+      "alt_m": 2.751,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977441,
+        "lon": 8.545586799999999
+      },
+      "alt_m": 2.468,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977443,
+        "lon": 8.545586499999999
+      },
+      "alt_m": 2.211,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397744599999996,
+        "lon": 8.545586799999999
+      },
+      "alt_m": 1.949,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977448,
+        "lon": 8.5455876
+      },
+      "alt_m": 1.649,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977453,
+        "lon": 8.5455887
+      },
+      "alt_m": 1.404,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397745699999994,
+        "lon": 8.5455895
+      },
+      "alt_m": 1.111,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977459,
+        "lon": 8.545589999999999
+      },
+      "alt_m": 0.765,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977461,
+        "lon": 8.545591
+      },
+      "alt_m": 0.408,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397746299999994,
+        "lon": 8.5455924
+      },
+      "alt_m": 0.148,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977465,
+        "lon": 8.5455939
+      },
+      "alt_m": -0.006,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977465,
+        "lon": 8.545595
+      },
+      "alt_m": -0.093,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397746399999996,
+        "lon": 8.545595
+      },
+      "alt_m": -0.175,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397746399999996,
+        "lon": 8.5455948
+      },
+      "alt_m": -0.294,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397746399999996,
+        "lon": 8.5455945
+      },
+      "alt_m": -0.277,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397746399999996,
+        "lon": 8.545594399999999
+      },
+      "alt_m": -0.272,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397746399999996,
+        "lon": 8.5455943
+      },
+      "alt_m": -0.262,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.397746399999996,
+        "lon": 8.5455946
+      },
+      "alt_m": -0.225,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977466,
+        "lon": 8.545594399999999
+      },
+      "alt_m": -0.179,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977467,
+        "lon": 8.545594099999999
+      },
+      "alt_m": -0.134,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977468,
+        "lon": 8.5455942
+      },
+      "alt_m": -0.072,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977469,
+        "lon": 8.545594099999999
+      },
+      "alt_m": -0.039,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977471,
+        "lon": 8.545594099999999
+      },
+      "alt_m": -0.05,
+      "battery_pct": 50.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": true
+    },
+    {
+      "position": {
+        "lat": 47.3977471,
+        "lon": 8.545594099999999
+      },
+      "alt_m": -0.08,
+      "battery_pct": 70.0,
+      "wind_mps": 0.0,
+      "gps_fix": true,
+      "link_ok": true,
+      "armed": false
+    }
+  ]
+}

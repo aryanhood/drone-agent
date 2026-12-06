@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -124,6 +125,7 @@ def execute_mission(
     safety: SafetyDecision,
     *,
     human_approved: bool | None = None,
+    abort_signal: Callable[[], bool] | None = None,
     min_battery_rth_pct: float = 25.0,
     poll_interval_s: float = 0.5,
     mission_timeout_s: float = 180.0,
@@ -244,6 +246,9 @@ def execute_mission(
             max_alt_m = max(max_alt_m, tel.alt_m)
             end_battery = tel.battery_pct
 
+            if abort_signal is not None and abort_signal():
+                rth_reason = "Operator aborted/rejected mission mid-flight"
+                break
             if not tel.link_ok:
                 rth_reason = "Telemetry link lost mid-flight"
                 break

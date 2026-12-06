@@ -42,3 +42,15 @@ Real engineering issues encountered while building and verifying SkyCrew (never 
 7. **LangSmith 403 because the account is in the APAC region and the SDK defaulted to the US endpoint.**
    - *Symptom:* `HTTPError('403 Client Error: Forbidden for url: https://api.smith.langchain.com/runs')`.
    - *Fix:* Added `LANGSMITH_ENDPOINT` support in `src/skycrew/config.py` (`load_tracing_config()` + `verify_langsmith_connection()`) so APAC (`https://apac.api.smith.langchain.com`) and EU (`https://eu.api.smith.langchain.com`) keys fail loudly with a clear region-mismatch hint instead of silently dropping traces.
+
+8. **PX4 SIH simulated battery drains unrealistically fast**
+   - *Observation:* In `px4io/px4-sitl:v1.18.0` (`sihsim_quadx`), `battery.remaining_percent` drops from `100%` to `74%` during a single 15m takeoff and to `50%` after two 35m waypoints.
+   - *Honest Labeling:* The `--min-battery-rth 80` PX4 Auto-RTH check is explicitly labeled **"threshold-triggered on simulated battery"**, and we added a separate real PX4 mid-flight **operator-abort RTH** test (`--operator-abort-after-s 5`, `docs/sample_operator_abort_log.json`) where `return_to_launch()` fires on operator command while executing waypoints. *(Carry this note + the AI-written SOP/query disclosure into the Phase 7 `README.md`.)*
+
+---
+
+## Phase 3 (Pinecone RAG + 100-Query Eval)
+
+9. **Groundedness initially coupled to accuracy in `eval/rag_eval.py`**
+   - *Symptom:* `grounded` originally checked `accurate and valid_expected_citation and len(fabricated_citations) == 0`, coupling citation faithfulness to literal fact-token matching.
+   - *Fix:* Decoupled `grounded` (`valid_expected_citation and len(fabricated_citations) == 0`) from `accurate` (`fact_match and not abstained`). Re-scoring the frozen, untuned 100-query outputs shows `overall_accuracy_pct = 96.0%` (preserving all 4 misses `Q-004`, `Q-013`, `Q-024`, `Q-031`) and `overall_grounded_pct = 100.0%` independently.

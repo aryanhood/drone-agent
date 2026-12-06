@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import time
 from pathlib import Path
 
 from skycrew.agents.executor import execute_mission
@@ -28,7 +29,13 @@ def main() -> int:
         "--min-battery-rth",
         type=float,
         default=None,
-        help="Override mid-flight RTH battery threshold (used to test real mid-flight Auto-RTH).",
+        help="Override mid-flight RTH battery threshold (used to test threshold-triggered Auto-RTH).",
+    )
+    parser.add_argument(
+        "--operator-abort-after-s",
+        type=float,
+        default=None,
+        help="Simulate an operator mid-flight abort/reject N seconds after mission waypoint loop starts.",
     )
     args = parser.parse_args()
 
@@ -93,11 +100,22 @@ def main() -> int:
             f"approved={safety.approved_to_fly} dist={safety.total_distance_m:.1f}m"
         )
 
+        abort_started_at: float | None = None
+
+        def _abort_signal() -> bool:
+            nonlocal abort_started_at
+            if args.operator_abort_after_s is None:
+                return False
+            if abort_started_at is None:
+                abort_started_at = time.monotonic()
+            return (time.monotonic() - abort_started_at) >= args.operator_abort_after_s
+
         log_dir = Path("data/flight_logs")
         log = execute_mission(
             client,
             plan,
             safety,
+            abort_signal=_abort_signal if args.operator_abort_after_s is not None else None,
             min_battery_rth_pct=rth_battery_floor,
             poll_interval_s=0.5,
             mission_timeout_s=180.0,
