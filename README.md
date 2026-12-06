@@ -2,7 +2,7 @@
 
 Multi-agent autonomous drone mission copilot that plans from aviation SOPs, enforces deterministic Python safety rules, pauses for human approval, and flies headless PX4 SITL on AWS.
 
-[![CI](https://github.com/<YOUR_USERNAME>/<YOUR_REPO>/actions/workflows/skycrew-ci.yml/badge.svg?branch=main)](https://github.com/<YOUR_USERNAME>/<YOUR_REPO>/actions/workflows/skycrew-ci.yml)
+[![CI](https://github.com/aryanhood/skycrew/actions/workflows/skycrew-ci.yml/badge.svg?branch=main)](https://github.com/aryanhood/skycrew/actions/workflows/skycrew-ci.yml)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB.svg)
 
