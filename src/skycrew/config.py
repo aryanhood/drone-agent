@@ -1,17 +1,22 @@
-"""Fail-fast configuration loader for SkyCrew.
+"""Fail-fast, per-module configuration loader for SkyCrew.
 
-No silent fallbacks: any missing required credential or invalid safety threshold
-raises SkyCrewConfigError immediately.
+Each module/command validates only the credentials it actually requires.
+No silent fallbacks: missing required keys or invalid safety thresholds
+raise SkyCrewConfigError immediately.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from dotenv import load_dotenv
+
+ServiceName = Literal["llm", "pinecone", "langsmith", "mavsdk"]
+ALL_SERVICES: tuple[ServiceName, ...] = ("llm", "pinecone", "langsmith", "mavsdk")
 
 
 class SkyCrewConfigError(RuntimeError):
@@ -19,8 +24,51 @@ class SkyCrewConfigError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class SafetyLimits:
+    """Deterministic safety thresholds (LLM cannot override)."""
+
+    max_altitude_m: float = 120.0
+    min_battery_pct: float = 30.0
+    high_risk_altitude_m: float = 80.0
+    high_risk_battery_pct: float = 45.0
+    max_wind_mps: float = 12.0
+
+
+@dataclass(frozen=True, slots=True)
+class LlmConfig:
+    """Credentials for Planner LLM and Perception VLM."""
+
+    gemini_api_key: str
+    gemini_model: str
+
+
+@dataclass(frozen=True, slots=True)
+class RagConfig:
+    """Credentials for Pinecone SOP RAG and persistent mission memory."""
+
+    pinecone_api_key: str
+    pinecone_index: str
+
+
+@dataclass(frozen=True, slots=True)
+class TracingConfig:
+    """Credentials for LangSmith agent observability."""
+
+    langsmith_api_key: str
+    langsmith_project: str
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutorConfig:
+    """Configuration for MAVSDK PX4 SITL flight execution and safety limits."""
+
+    mavsdk_address: str
+    safety: SafetyLimits
+
+
+@dataclass(frozen=True, slots=True)
 class SkyCrewConfig:
-    """Validated runtime configuration for SkyCrew agents and simulators."""
+    """Combined validated runtime configuration for full multi-agent runs."""
 
     gemini_api_key: str
     gemini_model: str
@@ -34,6 +82,21 @@ class SkyCrewConfig:
     high_risk_altitude_m: float = 80.0
     high_risk_battery_pct: float = 45.0
     max_wind_mps: float = 12.0
+
+
+def _resolve_env(env: Mapping[str, str] | None, *, load_dotenv_file: bool) -> Mapping[str, str]:
+    if env is not None:
+        return env
+    if load_dotenv_file:
+        dotenv_path = Path.cwd() / ".env"
+        if dotenv_path.exists():
+            load_dotenv(dotenv_path=dotenv_path, override=False)
+    return os.environ
+
+
+def _get_str(source: Mapping[str, str], key: str, default: str = "") -> str:
+    val = source.get(key)
+    return val.strip() if val is not None and val.strip() else default
 
 
 def _parse_float(
@@ -51,94 +114,180 @@ def _parse_float(
         return default
 
 
-def load_config(
-    env: Mapping[str, str] | None = None,
-    *,
-    load_dotenv_file: bool = True,
-    require_llm: bool = True,
-    require_pinecone: bool = True,
-    require_langsmith: bool = True,
-    require_mavsdk: bool = True,
-) -> SkyCrewConfig:
-    """Load and strictly validate SkyCrew configuration.
-
-    Args:
-        env: Optional explicit mapping (primarily for isolated unit tests).
-            When None, reads os.environ (optionally loading `.env` first).
-        load_dotenv_file: Load `.env` from current directory/repo root when env is None.
-        require_llm: Require GEMINI_API_KEY.
-        require_pinecone: Require PINECONE_API_KEY and PINECONE_INDEX.
-        require_langsmith: Require LANGSMITH_API_KEY.
-        require_mavsdk: Require MAVSDK_ADDRESS.
-    """
-    if env is None:
-        if load_dotenv_file:
-            dotenv_path = Path.cwd() / ".env"
-            if dotenv_path.exists():
-                load_dotenv(dotenv_path=dotenv_path, override=False)
-        source: Mapping[str, str] = os.environ
-    else:
-        source = env
-
-    missing: list[str] = []
-
-    def _get_str(key: str, default: str = "") -> str:
-        val = source.get(key)
-        return val.strip() if val is not None and val.strip() else default
-
-    gemini_api_key = _get_str("GEMINI_API_KEY")
-    if require_llm and not gemini_api_key:
-        missing.append("- GEMINI_API_KEY: required for Planner LLM and Perception VLM (no mock fallback)")
-
-    gemini_model = _get_str("GEMINI_MODEL", "gemini-2.5-flash")
-
-    pinecone_api_key = _get_str("PINECONE_API_KEY")
-    if require_pinecone and not pinecone_api_key:
-        missing.append("- PINECONE_API_KEY: required for Pinecone SOP RAG and persistent memory (no local fallback)")
-
-    pinecone_index = _get_str("PINECONE_INDEX", "skycrew-sops")
-    if require_pinecone and not pinecone_index:
-        missing.append("- PINECONE_INDEX: required Pinecone index name")
-
-    langsmith_api_key = _get_str("LANGSMITH_API_KEY")
-    if require_langsmith and not langsmith_api_key:
-        missing.append("- LANGSMITH_API_KEY: required for LangSmith agent tracing (no silent disable)")
-
-    langsmith_project = _get_str("LANGSMITH_PROJECT", "skycrew")
-
-    mavsdk_address = _get_str("MAVSDK_ADDRESS")
-    if require_mavsdk and not mavsdk_address:
-        missing.append("- MAVSDK_ADDRESS: required for PX4 SITL connection, e.g. udp://:14540 (no simulated twin fallback)")
-
-    range_errors: list[str] = []
-    max_altitude_m = _parse_float(source.get("SKYCREW_MAX_ALTITUDE_M"), "SKYCREW_MAX_ALTITUDE_M", 120.0, range_errors)
-    min_battery_pct = _parse_float(source.get("SKYCREW_MIN_BATTERY_PCT"), "SKYCREW_MIN_BATTERY_PCT", 30.0, range_errors)
-    high_risk_altitude_m = _parse_float(
-        source.get("SKYCREW_HIGH_RISK_ALTITUDE_M"), "SKYCREW_HIGH_RISK_ALTITUDE_M", 80.0, range_errors
-    )
-    high_risk_battery_pct = _parse_float(
-        source.get("SKYCREW_HIGH_RISK_BATTERY_PCT"), "SKYCREW_HIGH_RISK_BATTERY_PCT", 45.0, range_errors
-    )
-    max_wind_mps = _parse_float(source.get("SKYCREW_MAX_WIND_MPS"), "SKYCREW_MAX_WIND_MPS", 12.0, range_errors)
-
-    if max_altitude_m <= 0:
-        range_errors.append("- SKYCREW_MAX_ALTITUDE_M must be > 0")
-    if not (0 < min_battery_pct <= 100):
-        range_errors.append("- SKYCREW_MIN_BATTERY_PCT must be in (0, 100]")
-    if high_risk_altitude_m <= 0 or high_risk_altitude_m > max_altitude_m:
-        range_errors.append("- SKYCREW_HIGH_RISK_ALTITUDE_M must be in (0, SKYCREW_MAX_ALTITUDE_M]")
-    if high_risk_battery_pct < min_battery_pct or high_risk_battery_pct > 100:
-        range_errors.append("- SKYCREW_HIGH_RISK_BATTERY_PCT must be in [SKYCREW_MIN_BATTERY_PCT, 100]")
-    if max_wind_mps <= 0:
-        range_errors.append("- SKYCREW_MAX_WIND_MPS must be > 0")
-
-    all_errors = missing + range_errors
-    if all_errors:
-        joined = "\n".join(all_errors)
+def _raise_if_errors(errors: list[str]) -> None:
+    if errors:
+        joined = "\n".join(errors)
         raise SkyCrewConfigError(
             "SkyCrew cannot start — missing or invalid configuration (no silent fallbacks):\n"
             f"{joined}"
         )
+
+
+def load_safety_limits(
+    env: Mapping[str, str] | None = None,
+    *,
+    load_dotenv_file: bool = True,
+) -> SafetyLimits:
+    """Load and validate deterministic safety thresholds."""
+    source = _resolve_env(env, load_dotenv_file=load_dotenv_file)
+    errors: list[str] = []
+
+    max_altitude_m = _parse_float(
+        source.get("SKYCREW_MAX_ALTITUDE_M"), "SKYCREW_MAX_ALTITUDE_M", 120.0, errors
+    )
+    min_battery_pct = _parse_float(
+        source.get("SKYCREW_MIN_BATTERY_PCT"), "SKYCREW_MIN_BATTERY_PCT", 30.0, errors
+    )
+    high_risk_altitude_m = _parse_float(
+        source.get("SKYCREW_HIGH_RISK_ALTITUDE_M"), "SKYCREW_HIGH_RISK_ALTITUDE_M", 80.0, errors
+    )
+    high_risk_battery_pct = _parse_float(
+        source.get("SKYCREW_HIGH_RISK_BATTERY_PCT"), "SKYCREW_HIGH_RISK_BATTERY_PCT", 45.0, errors
+    )
+    max_wind_mps = _parse_float(
+        source.get("SKYCREW_MAX_WIND_MPS"), "SKYCREW_MAX_WIND_MPS", 12.0, errors
+    )
+
+    if max_altitude_m <= 0:
+        errors.append("- SKYCREW_MAX_ALTITUDE_M must be > 0")
+    if not (0 < min_battery_pct <= 100):
+        errors.append("- SKYCREW_MIN_BATTERY_PCT must be in (0, 100]")
+    if high_risk_altitude_m <= 0 or high_risk_altitude_m > max_altitude_m:
+        errors.append("- SKYCREW_HIGH_RISK_ALTITUDE_M must be in (0, SKYCREW_MAX_ALTITUDE_M]")
+    if high_risk_battery_pct < min_battery_pct or high_risk_battery_pct > 100:
+        errors.append("- SKYCREW_HIGH_RISK_BATTERY_PCT must be in [SKYCREW_MIN_BATTERY_PCT, 100]")
+    if max_wind_mps <= 0:
+        errors.append("- SKYCREW_MAX_WIND_MPS must be > 0")
+
+    _raise_if_errors(errors)
+    return SafetyLimits(
+        max_altitude_m=max_altitude_m,
+        min_battery_pct=min_battery_pct,
+        high_risk_altitude_m=high_risk_altitude_m,
+        high_risk_battery_pct=high_risk_battery_pct,
+        max_wind_mps=max_wind_mps,
+    )
+
+
+def load_llm_config(
+    env: Mapping[str, str] | None = None,
+    *,
+    load_dotenv_file: bool = True,
+) -> LlmConfig:
+    """Validate only LLM/VLM credentials (GEMINI_API_KEY, GEMINI_MODEL)."""
+    source = _resolve_env(env, load_dotenv_file=load_dotenv_file)
+    errors: list[str] = []
+    gemini_api_key = _get_str(source, "GEMINI_API_KEY")
+    if not gemini_api_key:
+        errors.append("- GEMINI_API_KEY: required for Planner LLM and Perception VLM (no mock fallback)")
+    _raise_if_errors(errors)
+    return LlmConfig(
+        gemini_api_key=gemini_api_key,
+        gemini_model=_get_str(source, "GEMINI_MODEL", "gemini-2.5-flash"),
+    )
+
+
+def load_rag_config(
+    env: Mapping[str, str] | None = None,
+    *,
+    load_dotenv_file: bool = True,
+) -> RagConfig:
+    """Validate only Pinecone RAG credentials (PINECONE_API_KEY, PINECONE_INDEX)."""
+    source = _resolve_env(env, load_dotenv_file=load_dotenv_file)
+    errors: list[str] = []
+    pinecone_api_key = _get_str(source, "PINECONE_API_KEY")
+    if not pinecone_api_key:
+        errors.append("- PINECONE_API_KEY: required for Pinecone SOP RAG and persistent memory (no local fallback)")
+    pinecone_index = _get_str(source, "PINECONE_INDEX", "skycrew-sops")
+    if not pinecone_index:
+        errors.append("- PINECONE_INDEX: required Pinecone index name")
+    _raise_if_errors(errors)
+    return RagConfig(pinecone_api_key=pinecone_api_key, pinecone_index=pinecone_index)
+
+
+def load_tracing_config(
+    env: Mapping[str, str] | None = None,
+    *,
+    load_dotenv_file: bool = True,
+) -> TracingConfig:
+    """Validate only LangSmith tracing credentials (LANGSMITH_API_KEY, LANGSMITH_PROJECT)."""
+    source = _resolve_env(env, load_dotenv_file=load_dotenv_file)
+    errors: list[str] = []
+    langsmith_api_key = _get_str(source, "LANGSMITH_API_KEY")
+    if not langsmith_api_key:
+        errors.append("- LANGSMITH_API_KEY: required for LangSmith agent tracing (no silent disable)")
+    _raise_if_errors(errors)
+    return TracingConfig(
+        langsmith_api_key=langsmith_api_key,
+        langsmith_project=_get_str(source, "LANGSMITH_PROJECT", "skycrew"),
+    )
+
+
+def load_executor_config(
+    env: Mapping[str, str] | None = None,
+    *,
+    load_dotenv_file: bool = True,
+) -> ExecutorConfig:
+    """Validate only MAVSDK simulator address and safety limits."""
+    source = _resolve_env(env, load_dotenv_file=load_dotenv_file)
+    errors: list[str] = []
+    mavsdk_address = _get_str(source, "MAVSDK_ADDRESS")
+    if not mavsdk_address:
+        errors.append("- MAVSDK_ADDRESS: required for PX4 SITL connection, e.g. udp://:14540 (no simulated twin fallback)")
+    _raise_if_errors(errors)
+    safety = load_safety_limits(source, load_dotenv_file=False)
+    return ExecutorConfig(mavsdk_address=mavsdk_address, safety=safety)
+
+
+def load_config(
+    env: Mapping[str, str] | None = None,
+    *,
+    load_dotenv_file: bool = True,
+    required: Iterable[ServiceName] | None = None,
+) -> SkyCrewConfig:
+    """Load and validate configuration for the requested subset of services.
+
+    When `required` is None, validates all services (`llm`, `pinecone`, `langsmith`, `mavsdk`).
+    Services not in `required` are not checked for presence.
+    """
+    selected = tuple(ALL_SERVICES if required is None else required)
+    unknown = [svc for svc in selected if svc not in ALL_SERVICES]
+    if unknown:
+        raise ValueError(f"Unknown service name(s) in required: {unknown}. Valid: {ALL_SERVICES}")
+
+    source = _resolve_env(env, load_dotenv_file=load_dotenv_file)
+    errors: list[str] = []
+
+    gemini_api_key = _get_str(source, "GEMINI_API_KEY")
+    gemini_model = _get_str(source, "GEMINI_MODEL", "gemini-2.5-flash")
+    pinecone_api_key = _get_str(source, "PINECONE_API_KEY")
+    pinecone_index = _get_str(source, "PINECONE_INDEX", "skycrew-sops")
+    langsmith_api_key = _get_str(source, "LANGSMITH_API_KEY")
+    langsmith_project = _get_str(source, "LANGSMITH_PROJECT", "skycrew")
+    mavsdk_address = _get_str(source, "MAVSDK_ADDRESS")
+
+    if "llm" in selected and not gemini_api_key:
+        errors.append("- GEMINI_API_KEY: required for Planner LLM and Perception VLM (no mock fallback)")
+    if "pinecone" in selected:
+        if not pinecone_api_key:
+            errors.append("- PINECONE_API_KEY: required for Pinecone SOP RAG and persistent memory (no local fallback)")
+        if not pinecone_index:
+            errors.append("- PINECONE_INDEX: required Pinecone index name")
+    if "langsmith" in selected and not langsmith_api_key:
+        errors.append("- LANGSMITH_API_KEY: required for LangSmith agent tracing (no silent disable)")
+    if "mavsdk" in selected and not mavsdk_address:
+        errors.append("- MAVSDK_ADDRESS: required for PX4 SITL connection, e.g. udp://:14540 (no simulated twin fallback)")
+
+    safety: SafetyLimits | None = None
+    try:
+        safety = load_safety_limits(source, load_dotenv_file=False)
+    except SkyCrewConfigError as exc:
+        # Append only the bullet lines from safety validation so all errors report together
+        safety_lines = [line for line in str(exc).splitlines() if line.startswith("- ")]
+        errors.extend(safety_lines)
+
+    _raise_if_errors(errors)
+    assert safety is not None
 
     return SkyCrewConfig(
         gemini_api_key=gemini_api_key,
@@ -148,9 +297,9 @@ def load_config(
         langsmith_api_key=langsmith_api_key,
         langsmith_project=langsmith_project,
         mavsdk_address=mavsdk_address,
-        max_altitude_m=max_altitude_m,
-        min_battery_pct=min_battery_pct,
-        high_risk_altitude_m=high_risk_altitude_m,
-        high_risk_battery_pct=high_risk_battery_pct,
-        max_wind_mps=max_wind_mps,
+        max_altitude_m=safety.max_altitude_m,
+        min_battery_pct=safety.min_battery_pct,
+        high_risk_altitude_m=safety.high_risk_altitude_m,
+        high_risk_battery_pct=safety.high_risk_battery_pct,
+        max_wind_mps=safety.max_wind_mps,
     )

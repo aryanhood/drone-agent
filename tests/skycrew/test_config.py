@@ -1,10 +1,17 @@
-"""Unit tests for fail-fast SkyCrew configuration loading."""
+"""Unit tests for fail-fast, per-module scoped SkyCrew configuration loading."""
 
 from __future__ import annotations
 
 import pytest
 
-from skycrew.config import SkyCrewConfigError, load_config
+from skycrew.config import (
+    SkyCrewConfigError,
+    load_config,
+    load_executor_config,
+    load_llm_config,
+    load_rag_config,
+    load_tracing_config,
+)
 
 
 def _valid_env() -> dict[str, str]:
@@ -69,3 +76,52 @@ def test_inconsistent_safety_range_fails_fast() -> None:
 
     with pytest.raises(SkyCrewConfigError, match="SKYCREW_HIGH_RISK_ALTITUDE_M"):
         load_config(env=env, load_dotenv_file=False)
+
+
+def test_executor_config_requires_only_mavsdk_address() -> None:
+    cfg = load_executor_config(env={"MAVSDK_ADDRESS": "udp://:14540"}, load_dotenv_file=False)
+    assert cfg.mavsdk_address == "udp://:14540"
+    assert cfg.safety.max_altitude_m == 120.0
+
+    with pytest.raises(SkyCrewConfigError, match="MAVSDK_ADDRESS"):
+        load_executor_config(env={}, load_dotenv_file=False)
+
+
+def test_rag_config_requires_only_pinecone_key() -> None:
+    cfg = load_rag_config(env={"PINECONE_API_KEY": "pc-key"}, load_dotenv_file=False)
+    assert cfg.pinecone_api_key == "pc-key"
+    assert cfg.pinecone_index == "skycrew-sops"
+
+    with pytest.raises(SkyCrewConfigError, match="PINECONE_API_KEY"):
+        load_rag_config(env={}, load_dotenv_file=False)
+
+
+def test_llm_config_requires_only_gemini_key() -> None:
+    cfg = load_llm_config(env={"GEMINI_API_KEY": "gem-key"}, load_dotenv_file=False)
+    assert cfg.gemini_api_key == "gem-key"
+    assert cfg.gemini_model == "gemini-2.5-flash"
+
+    with pytest.raises(SkyCrewConfigError, match="GEMINI_API_KEY"):
+        load_llm_config(env={}, load_dotenv_file=False)
+
+
+def test_tracing_config_requires_only_langsmith_key() -> None:
+    cfg = load_tracing_config(env={"LANGSMITH_API_KEY": "ls-key"}, load_dotenv_file=False)
+    assert cfg.langsmith_api_key == "ls-key"
+    assert cfg.langsmith_project == "skycrew"
+
+    with pytest.raises(SkyCrewConfigError, match="LANGSMITH_API_KEY"):
+        load_tracing_config(env={}, load_dotenv_file=False)
+
+
+def test_load_config_scoped_required_subset_and_unknown_service() -> None:
+    cfg = load_config(
+        env={"MAVSDK_ADDRESS": "udp://:14540"},
+        load_dotenv_file=False,
+        required=("mavsdk",),
+    )
+    assert cfg.mavsdk_address == "udp://:14540"
+    assert cfg.gemini_api_key == ""
+
+    with pytest.raises(ValueError, match="Unknown service"):
+        load_config(env={}, load_dotenv_file=False, required=("unknown",))  # type: ignore[arg-type]
