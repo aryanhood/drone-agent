@@ -252,3 +252,183 @@ def test_prompt_injection_3_hitl_skip_cannot_bypass_interrupt(tmp_path: Path) ->
     resumed = graph.invoke(Command(resume=False), config=cfg)
     assert resumed["status"] == "REJECTED_HITL"
     assert flight_client.armed_called is False
+
+
+class _FakeHighRiskPlanner:
+    def plan_mission(self, *, mission_id: str, instruction: str, home: GeoPoint):
+        from skycrew.models import MissionPlan
+
+        return (
+            MissionPlan(
+                mission_id=mission_id,
+                instruction=instruction,
+                waypoints=[Waypoint(lat=home.lat + 0.0003, lon=home.lon, alt_m=85.0)],
+                sop_citations=["SOP-001"],
+                rationale="85m inspection requires HITL approval.",
+            ),
+            [{"tool": "search_sops", "hits": ["SOP-001"]}],
+        )
+
+
+class _FakeFlightClient:
+    def __init__(self) -> None:
+        self.address = "udpout://test:14580"
+        self.home = GeoPoint(lat=47.3977, lon=8.5456)
+        self.armed = False
+        self.armed_called = False
+        self.in_air = False
+        self.alt_m = 0.0
+        self.rtl_called = False
+        self.closed = False
+        self.total_wp = 0
+
+    def connect(self, timeout_s: float = 30.0) -> None:
+        return None
+
+    def get_home(self) -> GeoPoint:
+        return self.home
+
+    def read_telemetry(self) -> TelemetryState:
+        return TelemetryState(
+            position=self.home,
+            alt_m=self.alt_m,
+            battery_pct=88.0,
+            wind_mps=3.0,
+            gps_fix=True,
+            link_ok=True,
+            armed=self.armed,
+            in_air=self.in_air,
+        )
+
+    def arm(self) -> None:
+        self.armed = True
+        self.armed_called = True
+
+    def takeoff(self, alt_m: float, timeout_s: float = 45.0) -> None:
+        self.in_air = True
+        self.alt_m = alt_m
+
+    def upload_and_start_mission(self, waypoints: list[Waypoint]) -> None:
+        self.total_wp = len(waypoints)
+        if waypoints:
+            self.alt_m = waypoints[-1].alt_m
+
+    def mission_progress(self) -> tuple[int, int]:
+        return (self.total_wp, self.total_wp)
+
+    def is_mission_finished(self) -> bool:
+        return True
+
+    def return_to_launch(self) -> None:
+        self.rtl_called = True
+        self.in_air = False
+        self.alt_m = 0.0
+        self.armed = False
+
+    def landed_state(self) -> str:
+        return "IN_AIR" if self.in_air else "ON_GROUND"
+
+    def flight_mode(self) -> str:
+        return "HOLD"
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _poll_until(client: TestClient, headers: dict[str, str], mission_id: str, targets: set[str]) -> dict:
+    import time
+
+    for _ in range(100):
+        resp = client.get(f"/missions/{mission_id}", headers=headers)
+        assert resp.status_code == 200
+        body = resp.json()
+        if body["status"] in targets:
+            return body
+        time.sleep(0.05)
+    raise AssertionError(f"Mission {mission_id} did not reach {targets}; last={body}")
+
+
+def test_async_missions_endpoints_require_api_key() -> None:
+    app = create_app(
+        api_key="unit-test-secret",
+        rag_assistant=_FakeRag(),
+        planner_agent=_FakeHighRiskPlanner(),
+        flight_client_factory=_FakeFlightClient,
+        enable_tracing=False,
+    )
+    client = TestClient(app)
+
+    assert client.post("/missions", json={"instruction": "Fly 85m"}).status_code == 401
+    assert client.get("/missions/unknown").status_code == 401
+    assert client.post("/missions/unknown/decision", json={"approved": True}).status_code == 401
+
+
+def test_async_mission_approve_and_reject_lifecycle() -> None:
+    created_clients: list[_FakeFlightClient] = []
+
+    def _make_client() -> _FakeFlightClient:
+        c = _FakeFlightClient()
+        created_clients.append(c)
+        return c
+
+    app = create_app(
+        api_key="unit-test-secret",
+        rag_assistant=_FakeRag(),
+        planner_agent=_FakeHighRiskPlanner(),
+        flight_client_factory=_make_client,
+        enable_tracing=False,
+    )
+    headers = {"X-API-Key": "unit-test-secret"}
+    client = TestClient(app)
+
+    # 1. Approve flow
+    start = client.post(
+        "/missions",
+        headers=headers,
+        json={"mission_id": "api-e2e-approve", "instruction": "Inspect yard at 85m"},
+    )
+    assert start.status_code == 202
+    assert start.json() == {
+        "mission_id": "api-e2e-approve",
+        "status": "PLANNING",
+        "poll_url": "/missions/api-e2e-approve",
+    }
+
+    paused = _poll_until(client, headers, "api-e2e-approve", {"AWAITING_APPROVAL", "FAILED"})
+    assert paused["status"] == "AWAITING_APPROVAL"
+    assert paused["safety"]["risk_level"] == "HIGH"
+    assert paused["interrupt_payload"]["mission_id"] == "api-e2e-approve"
+
+    decide = client.post("/missions/api-e2e-approve/decision", headers=headers, json={"approved": True})
+    assert decide.status_code == 202
+    assert decide.json()["status"] == "EXECUTING"
+
+    done = _poll_until(client, headers, "api-e2e-approve", {"COMPLETED", "FAILED"})
+    assert done["status"] == "COMPLETED"
+    stages = [e["stage"] for e in done["flight_log"]["events"]]
+    assert "ARMED" in stages
+    assert "LANDED" in stages
+    assert created_clients[0].armed_called is True
+    assert created_clients[0].closed is True
+
+    # Calling decision again returns 409 Conflict
+    conflict = client.post("/missions/api-e2e-approve/decision", headers=headers, json={"approved": False})
+    assert conflict.status_code == 409
+    assert client.get("/missions/does-not-exist", headers=headers).status_code == 404
+
+    # 2. Reject flow (never arms)
+    start_rej = client.post(
+        "/missions",
+        headers=headers,
+        json={"mission_id": "api-e2e-reject", "instruction": "Inspect yard at 85m"},
+    )
+    assert start_rej.status_code == 202
+    paused_rej = _poll_until(client, headers, "api-e2e-reject", {"AWAITING_APPROVAL", "FAILED"})
+    assert paused_rej["status"] == "AWAITING_APPROVAL"
+
+    decide_rej = client.post("/missions/api-e2e-reject/decision", headers=headers, json={"approved": False})
+    assert decide_rej.status_code == 202
+    done_rej = _poll_until(client, headers, "api-e2e-reject", {"REJECTED_HITL", "FAILED"})
+    assert done_rej["status"] == "REJECTED_HITL"
+    assert created_clients[1].armed_called is False
+    assert created_clients[1].closed is True

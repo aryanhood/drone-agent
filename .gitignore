@@ -15,3 +15,9 @@ data/*.jsonl
 data/uploads/
 frontend/node_modules/
 *.tsbuildinfo
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfvars
+crash.log
+data/

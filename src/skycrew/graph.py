@@ -100,7 +100,11 @@ def build_mission_graph(
 
     def route_after_executor(state: SkyCrewState) -> str:
         flight_log = state["flight_log"]
-        return "perception" if flight_log.status == "COMPLETED" else END
+        if flight_log.status != "COMPLETED":
+            return END
+        if state.get("image_path"):
+            return "perception"
+        return END
 
     def perception_node(state: SkyCrewState) -> dict[str, Any]:
         res = perception_agent.inspect_image(

@@ -73,6 +73,21 @@ Real engineering issues encountered while building and verifying SkyCrew (never 
 
 ---
 
+## Phase 7 (AWS Architecture & Deployment)
+
+13. **Pinecone free tier is hosted in `us-east-1` while AWS deployment is in Mumbai (`ap-south-1`)**
+    - *Impact:* Every SOP RAG query and `mission_memory` lookup from the ECS Fargate task in `ap-south-1` crosses to AWS `us-east-1`, adding cross-region network round-trip latency on top of Gemini embedding/generation latency.
+
+14. **AWS App Runner closed to new customers on April 30, 2026**
+    - *Fix:* Replaced App Runner with **ECS Fargate** (`ap-south-1`, 1 task running 2 containers: `skycrew` + mirrored `px4` talking over `127.0.0.1` via `MAVSDK_ADDRESS=udpout://127.0.0.1:14580`).
+
+15. **AWS CloudFront account-verification `403 AccessDenied` & API Gateway 30s timeout**
+    - *Symptom:* `aws_cloudfront_distribution.skycrew` failed during Stage D `terraform apply` with `AccessDenied: Your account must be verified before you can add new CloudFront resources`.
+    - *Fix:* Removed CloudFront entirely and placed **Amazon API Gateway HTTP API** + **VPC Link V2** (`$0.00` hourly VPC Link charge) in front of an **internal** ALB (`internal = true`, ingress restricted strictly to the VPC Link security group) for AWS-managed HTTPS without a custom domain.
+    - *Constraint:* API Gateway HTTP API enforces a hard **30-second max integration timeout** (non-adjustable). Synchronous `/sops/query` calls finish in `~1.5–4s` normally but can hit `504 Gateway Timeout` if upstream Gemini 429 backoff retries push a request past 30s; long-running drone missions use async `POST /missions` (`202`) + polling `GET /missions/{id}` + `POST /missions/{id}/decision` so no single HTTP request ever waits near 30s.
+
+---
+
 ## Required Honest Disclosures for Phase 7 `README.md`
 - **RAG eval scope:** Label the 96% score *"a pipeline sanity check on AI-written questions, likely optimistic"*, not real-world accuracy; keep all 4 misses as misses.
 - **VLM & camera simulation:** PX4 SIH has no camera; the Perception Agent inspects a stored VisDrone2019-DET-val image (CC BY-NC-SA 3.0). Only 36 images were benchmarked; `"darker"` is brightness-sorted rather than true nighttime (and Gemini often labels darker frames `"bright"`), outputs vary across runs, and deterministic Safety **never** depends on the VLM.

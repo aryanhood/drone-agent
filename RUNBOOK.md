@@ -68,10 +68,12 @@ $env:PYTHONPATH = "src;."
 | `MavsdkFlightError: Timed out` | PX4 container missing `-d` / `eth0` or entrypoint rewrite | Ensure `docker-compose.skycrew.yml` uses `entrypoint: ["/opt/px4/bin/px4"]` |
 | `401 Unauthorized` on `/sops/query` | Missing or mismatched `X-API-Key` header | Pass `X-API-Key: $SKYCREW_API_KEY` |
 | Gemini `429 RESOURCE_EXHAUSTED` | Free-tier RPM/RPD limit hit | Keep `--delay-s` >= 2.5s; resume from JSONL checkpoint |
+| `504 Gateway Timeout` on AWS HTTPS `/sops/query` | API Gateway HTTP API hard **30s** integration timeout exceeded (e.g. during Gemini 429 retry/backoff) | Fixed AWS HTTP API quota; keep `/sops/query` load small; use async `POST /missions` + polling for long missions |
 
 ---
 
 ## 6. AWS Rollback Checklist (Phase 7)
-1. Revert ECS task definition / App Runner deployment to previous pinned image digest in Terraform.
-2. Rotate compromised secrets in AWS Secrets Manager (`SKYCREW_API_KEY`, vendor keys).
-3. Check CloudWatch logs + `/health` + `/metrics` (`X-API-Key` required on `/metrics`).
+1. Revert ECS Fargate task definition / service to previous pinned ECR image digest in Terraform (`infra/aws/`).
+2. Rotate compromised secrets in AWS Secrets Manager (`skycrew/prod/secrets`).
+3. Check CloudWatch logs (`/ecs/skycrew`) + `/health` + `/metrics` (`X-API-Key` required on `/metrics`).
+4. Remember **30s hard timeout** on the public API Gateway HTTP API (`*.execute-api.ap-south-1.amazonaws.com`); internal ALB (`internal = true`) is only reachable through the VPC Link.
