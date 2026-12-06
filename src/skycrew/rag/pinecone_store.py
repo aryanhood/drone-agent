@@ -160,13 +160,17 @@ class PineconeStore:
         index_client: Any | None = None,
         embedder: Embedder | None = None,
     ) -> None:
-        if rag_cfg is None and (pinecone_client is None or index_client is None):
+        if rag_cfg is None and pinecone_client is None and index_client is None:
             rag_cfg = load_rag_config()
         if llm_cfg is None and embedder is None:
             llm_cfg = load_llm_config()
 
         self.index_name = rag_cfg.pinecone_index if rag_cfg else "skycrew-sops"
-        self._pc = pinecone_client or Pinecone(api_key=rag_cfg.pinecone_api_key)  # type: ignore[union-attr]
+        self._pc = (
+            pinecone_client
+            if (pinecone_client is not None or index_client is not None)
+            else Pinecone(api_key=rag_cfg.pinecone_api_key)  # type: ignore[union-attr]
+        )
         self._index = index_client
         self.embedder: Embedder = embedder or GeminiEmbedder(api_key=llm_cfg.gemini_api_key)  # type: ignore[union-attr]
 
