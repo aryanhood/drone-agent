@@ -17,4 +17,6 @@ RUN pip install --no-cache-dir -r requirements-skycrew.txt
 COPY src/skycrew /app/src/skycrew
 COPY scripts /app/scripts
 
-CMD ["python", "scripts/run_phase2_flight.py"]
+EXPOSE 8000
+
+CMD ["uvicorn", "--factory", "skycrew.api:create_app", "--host", "0.0.0.0", "--port", "8000"]

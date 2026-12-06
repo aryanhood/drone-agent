@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
@@ -15,6 +16,7 @@ from pydantic import BaseModel, Field
 from skycrew.config import LlmConfig, load_llm_config
 from skycrew.models import GeoPoint, MissionPlan, Waypoint
 from skycrew.rag.pinecone_store import PineconeStore
+from skycrew.telemetry_cost import log_llm_usage
 
 
 class PlannerError(RuntimeError):
@@ -163,6 +165,7 @@ class PlannerAgent:
                 google_api_key=self._llm_cfg.gemini_api_key,
                 temperature=0.0,
                 timeout=45.0,
+                max_retries=2,
             )
             model = base_llm.bind_tools(tools)
 
@@ -177,8 +180,19 @@ class PlannerAgent:
             ),
         ]
 
+        model_name = self._llm_cfg.gemini_model if self._llm_cfg else "injected-llm"
         for _ in range(max_turns):
+            t0 = time.perf_counter()
             ai_msg = model.invoke(messages)
+            usage = getattr(ai_msg, "usage_metadata", None) or {}
+            if isinstance(usage, dict) and (usage.get("input_tokens") or usage.get("output_tokens")):
+                log_llm_usage(
+                    component="planner_llm",
+                    model=model_name,
+                    input_tokens=usage.get("input_tokens"),
+                    output_tokens=usage.get("output_tokens"),
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
+                )
             messages.append(ai_msg)
             tool_calls = getattr(ai_msg, "tool_calls", None) or []
             if not tool_calls:

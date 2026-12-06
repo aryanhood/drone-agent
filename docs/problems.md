@@ -67,3 +67,14 @@ Real engineering issues encountered while building and verifying SkyCrew (never 
 11. **VLM systematically under-counts dense crowds and misses objects in darker sparse scenes**
     - *Observation:* On 36 VisDrone2019-DET-val images (resized to max 1024px), `gemini-3.5-flash-lite` achieved 0% invalid JSON (`36/36` valid) but showed `-45.5` overall signed bias (`total_mae = 99.0` on `bright_crowded`, `80.33` on `darker_crowded`, and `76.92%` presence recall on `darker_sparse` vs `100.0%` on `bright_sparse`).
     - *Takeaway:* Remote VLM works reliably for scene-level triage and sparse counts (`1.44`–`1.89` MAE), whereas exact dense object counting requires a dedicated detector (e.g., YOLO) rather than raw VLM prompting. *(Reported honestly without post-hoc tuning.)*
+
+12. **Single `28.33s` remote Gemini tail-latency spike caused `18.18s` p95 on `bright_crowded`**
+    - *Verification:* Zero retries / zero backoff waits occurred during all 36 VLM benchmark calls (`retrying` count = `0`). Eight of nine `bright_crowded` frames completed in `1647.94 ms`–`2947.18 ms`, while `0000295_01000_d_0000026.jpg` hit a single `28,334.2 ms` remote Gemini API latency spike.
+
+---
+
+## Required Honest Disclosures for Phase 7 `README.md`
+- **RAG eval scope:** Label the 96% score *"a pipeline sanity check on AI-written questions, likely optimistic"*, not real-world accuracy; keep all 4 misses as misses.
+- **VLM & camera simulation:** PX4 SIH has no camera; the Perception Agent inspects a stored VisDrone2019-DET-val image (CC BY-NC-SA 3.0). Only 36 images were benchmarked; `"darker"` is brightness-sorted rather than true nighttime (and Gemini often labels darker frames `"bright"`), outputs vary across runs, and deterministic Safety **never** depends on the VLM.
+- **PX4 SIH battery:** Simulated battery drains unrealistically fast; label `--min-battery-rth 80` as *"threshold-triggered on simulated battery"*, separate from the real operator-abort RTH test.
+- **LangSmith proofs:** Use screenshots only in the final `README.md` — never paste raw LangSmith URLs or API keys.

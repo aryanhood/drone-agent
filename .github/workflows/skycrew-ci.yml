@@ -1,0 +1,36 @@
+name: SkyCrew CI
+
+on:
+  push:
+    branches: [skycrew, main]
+  pull_request:
+    branches: [skycrew, main]
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+          cache: "pip"
+      - name: Install SkyCrew dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-skycrew.txt
+      - name: Lint with Ruff
+        run: ruff check src/skycrew tests/skycrew eval scripts
+      - name: Run SkyCrew pytest suite
+        env:
+          PYTHONPATH: "src:."
+        run: pytest tests/skycrew -v
+
+  docker-build-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build SkyCrew Docker image and verify .dockerignore
+        run: |
+          docker build -f Dockerfile.skycrew -t skycrew:ci .
+          docker run --rm --entrypoint sh skycrew:ci -c "test ! -e /app/.env && test ! -d /app/data && test ! -d /app/.venv && test ! -d /app/src/drone_ops"

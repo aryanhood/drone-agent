@@ -69,6 +69,15 @@ class ExecutorConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class ApiConfig:
+    """Credentials & bind settings for the SkyCrew FastAPI service."""
+
+    api_key: str
+    host: str = "0.0.0.0"
+    port: int = 8000
+
+
+@dataclass(frozen=True, slots=True)
 class SkyCrewConfig:
     """Combined validated runtime configuration for full multi-agent runs."""
 
@@ -275,6 +284,30 @@ def load_executor_config(
     _raise_if_errors(errors)
     safety = load_safety_limits(source, load_dotenv_file=False)
     return ExecutorConfig(mavsdk_address=mavsdk_address, safety=safety)
+
+
+def load_api_config(
+    env: Mapping[str, str] | None = None,
+    *,
+    load_dotenv_file: bool = True,
+) -> ApiConfig:
+    """Validate API service auth key (SKYCREW_API_KEY fails fast if missing)."""
+    source = _resolve_env(env, load_dotenv_file=load_dotenv_file)
+    errors: list[str] = []
+    api_key = _get_str(source, "SKYCREW_API_KEY")
+    if not api_key:
+        errors.append("- SKYCREW_API_KEY: required for FastAPI X-API-Key authentication (no unauthenticated fallback)")
+    host = _get_str(source, "SKYCREW_HOST", "0.0.0.0")
+    raw_port = _get_str(source, "PORT", "8000")
+    try:
+        port = int(raw_port)
+        if not (1 <= port <= 65535):
+            errors.append("- PORT: must be in [1, 65535]")
+    except ValueError:
+        errors.append(f"- PORT: invalid integer '{raw_port}'")
+        port = 8000
+    _raise_if_errors(errors)
+    return ApiConfig(api_key=api_key, host=host, port=port)
 
 
 def load_config(

@@ -20,6 +20,7 @@ from skycrew.config import (
     verify_langsmith_connection,
 )
 from skycrew.rag.pinecone_store import PineconeStore, RetrievedChunk, _is_retryable_error
+from skycrew.telemetry_cost import log_llm_usage
 
 _CITATION_RE = re.compile(r"\bSOP-\d{3}\b")
 
@@ -46,6 +47,8 @@ class RagAnswer(BaseModel):
     retrieved_sources: list[str] = Field(default_factory=list)
     abstained: bool = False
     latency_ms: float = 0.0
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 class TextGenerator(Protocol):
@@ -77,18 +80,24 @@ class GeminiGenerator:
         api_key: str,
         model: str,
         *,
+        timeout_s: float = 45.0,
         retry_delays_s: tuple[float, ...] = (15.0, 30.0, 60.0, 90.0),
     ) -> None:
         if not api_key or not api_key.strip():
             raise RagQaError("GEMINI_API_KEY is required for GeminiGenerator.")
-        self._client = genai.Client(api_key=api_key.strip())
+        self._client = genai.Client(
+            api_key=api_key.strip(),
+            http_options=genai_types.HttpOptions(timeout=int(timeout_s * 1000)),
+        )
         self.model = model
         self.retry_delays_s = retry_delays_s
+        self.last_usage: tuple[int | None, int | None] = (None, None)
 
     def generate(self, prompt: str) -> str:
         last_exc: Exception | None = None
         attempts = len(self.retry_delays_s) + 1
         for idx in range(attempts):
+            t0 = time.perf_counter()
             try:
                 resp = self._client.models.generate_content(
                     model=self.model,
@@ -97,6 +106,17 @@ class GeminiGenerator:
                         system_instruction=_SYSTEM_PROMPT,
                         temperature=0.0,
                     ),
+                )
+                usage = getattr(resp, "usage_metadata", None)
+                in_tok = getattr(usage, "prompt_token_count", None) if usage else None
+                out_tok = getattr(usage, "candidates_token_count", None) if usage else None
+                self.last_usage = (in_tok, out_tok)
+                log_llm_usage(
+                    component="rag_qa",
+                    model=self.model,
+                    input_tokens=in_tok,
+                    output_tokens=out_tok,
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
                 )
                 return (resp.text or "").strip()
             except Exception as exc:
@@ -167,6 +187,7 @@ class SopRagAssistant:
         answer_text = _answer(query, context)
 
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        in_tok, out_tok = getattr(self.generator, "last_usage", (None, None))
         return RagAnswer(
             query=query,
             answer=answer_text,
@@ -174,6 +195,8 @@ class SopRagAssistant:
             retrieved_sources=[c.source_id for c in chunks],
             abstained=is_abstention(answer_text),
             latency_ms=latency_ms,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
         )
 
     def ask(self, query: str, *, top_k: int = 5) -> RagAnswer:

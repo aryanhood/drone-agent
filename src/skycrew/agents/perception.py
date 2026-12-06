@@ -31,6 +31,7 @@ from skycrew.config import (
     verify_langsmith_connection,
 )
 from skycrew.rag.pinecone_store import PineconeStore, _is_retryable_error
+from skycrew.telemetry_cost import log_llm_usage
 
 MAX_IMAGE_DIM = 1024
 
@@ -168,6 +169,7 @@ class GeminiVisionCaller:
         last_exc: Exception | None = None
         attempts = len(self.retry_delays_s) + 1
         for idx in range(attempts):
+            t0 = time.perf_counter()
             try:
                 resp = self._client.models.generate_content(
                     model=self.model,
@@ -184,6 +186,13 @@ class GeminiVisionCaller:
                 usage = getattr(resp, "usage_metadata", None)
                 in_tok = getattr(usage, "prompt_token_count", None) if usage else None
                 out_tok = getattr(usage, "candidates_token_count", None) if usage else None
+                log_llm_usage(
+                    component="perception_vlm",
+                    model=self.model,
+                    input_tokens=in_tok,
+                    output_tokens=out_tok,
+                    latency_ms=(time.perf_counter() - t0) * 1000.0,
+                )
                 return (resp.text or "").strip(), in_tok, out_tok
             except Exception as exc:
                 last_exc = exc
