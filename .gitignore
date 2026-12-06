@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+/dist/
+/build/
+.pytest_cache/
+.pytest_tmp/
+.ruff_cache/
+.env
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.jsonl
+data/uploads/
+frontend/node_modules/
+*.tsbuildinfo
