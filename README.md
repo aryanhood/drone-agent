@@ -1,162 +1,119 @@
-# SkyCrew — Multi-Agent Autonomous Drone Mission Copilot
+# SkyCrew
 
-SkyCrew is a production-structured, fail-fast multi-agent drone operations copilot that turns plain-English inspection requests into verified MAVLink flights inside headless **PX4 SITL**. Built with **LangGraph** (4 cooperating agents + Human-in-the-Loop `interrupt()`), **Gemini LLM/VLM**, **Pinecone Serverless** (65 synthetic aviation SOPs + persistent mission memory), deterministic Python airspace safety guardrails, **LangSmith APAC** tracing, and **FastAPI** deployed on **AWS ECS Fargate** (`ap-south-1`) behind **API Gateway HTTP API** + **VPC Link V2** + an internal **ALB**.
+Multi-agent autonomous drone mission copilot that plans from aviation SOPs, enforces deterministic Python safety rules, pauses for human approval, and flies headless PX4 SITL on AWS.
 
-Demo video: [link coming]
+![CI](https://img.shields.io/badge/CI-GitHub_Actions-2088FF.svg)
+![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB.svg)
 
-> **Origin note:** SkyCrew started from my earlier `drone-ops` project and was rebuilt cleanly from scratch under [`src/skycrew/`](src/skycrew/).
+![SkyCrew live AWS mission demo](docs/demo.gif)
+*Live run of `scripts/live_demo.py` against the AWS HTTPS endpoint: plain-English prompt, Planner citations, `HIGH` risk HITL approval (`y`), PX4 takeoff to `85m`, Return-to-Launch, and LangSmith trace ID.*
 
----
+## What it does
+Operators enter a plain-English mission; the Planner LLM searches 65 synthetic SOPs and past mission memory in Pinecone to propose waypoints. Deterministic Python rules then check altitude, geofence, No-Fly Zones, battery, and wind, blocking violations or pausing high-risk flights for explicit `y/n` approval. Approved missions fly in headless PX4 SITL via MAVSDK with automatic Return-to-Launch on fault or abort, optional VLM frame inspection, and LangSmith tracing.
+
+## Results
+
+| Check | Measured Output | Plain Note |
+|---|---|---|
+| Unit tests & lint | **58/58 passed**, **0 ruff errors** | Offline suite (`pytest tests/skycrew`); includes 3 prompt-injection defense tests |
+| RAG eval (`eval/rag_eval.py`) | **96.0% accuracy**, **100.0% recall@5**, **100.0% grounded**, `1568.5 ms` median | 100 AI-written queries (90 answerable / 10 unanswerable); 4 misses kept; optimistic sanity check |
+| VLM overall (`eval/vlm_bench.py`) | **0.0% invalid JSON** (`36/36`), **94.92% recall**, `p50=2374.6 ms`, `p95=4701.3 ms` | Remote `gemini-3.5-flash-lite` on 36 VisDrone frames (max `1024 px`, 0 retries, `81.58 MB` client RSS) |
+| VLM by slice (9 imgs each) | `bright_sparse`: MAE `1.44` (100% rec); `darker_sparse`: MAE `1.89` (`76.92%` rec) | Crowded slices under-count heavily: `bright_crowded` MAE `99.0` (`p95=18.18 s` from 1 spike); `darker_crowded` MAE `80.33` |
+| Headless PX4 SITL flights | `30.15 m` (local), `85.28 m` (AWS), `200 m` blocked before arming | Includes threshold-triggered sim battery Auto-RTH and real mid-flight operator-abort Auto-RTH |
+| Docker RAM (`docker stats`) | **115.9 MiB total** (`skycrew-px4` `12.38 MiB` + `skycrew-app` `103.5 MiB`) | Well under the 4 GB cap |
+| AWS HTTPS load test (`ap-south-1`) | `/health`: **50/50** (`p50=432 ms`, `p95=1668 ms`); `/sops/query`: **10/10** (`0` `504`s, `p50=1376 ms`, `p95=1983 ms`) | Live ECS Fargate task via API Gateway HTTP API + VPC Link + internal ALB (`148.17 MB` server RSS) |
+
+## What this demonstrates
+- **Multi-agent orchestration:** Four-agent LangGraph `StateGraph` (`Planner -> Safety -> HITL -> Executor -> Perception`) — [src/skycrew/graph.py](src/skycrew/graph.py)
+- **RAG and persistent memory:** Pinecone Serverless `sops_airspace` (65 SOPs) and `mission_memory` (`gemini-embedding-001`, 768-dim) — [src/skycrew/rag/pinecone_store.py](src/skycrew/rag/pinecone_store.py)
+- **Vision (VLM):** Remote Gemini structured-JSON aerial inspection benchmarked on 36 VisDrone frames — [eval/vlm_bench.py](eval/vlm_bench.py)
+- **Tool use:** Planner LLM calls `search_sops`, `recall_mission_memory`, and `propose_mission_plan` before execution — [src/skycrew/agents/planner.py](src/skycrew/agents/planner.py)
+- **Observability and cost logging:** LangSmith APAC tracing plus per-call token and USD estimation on `/metrics` — [src/skycrew/telemetry_cost.py](src/skycrew/telemetry_cost.py)
+- **Human-in-the-loop safety:** Pure Python geofence/NFZ/ceiling gate plus LangGraph `interrupt()` and Auto-RTH — [src/skycrew/agents/safety.py](src/skycrew/agents/safety.py)
+- **Cloud and production engineering:** ECS Fargate (`ap-south-1`), internal ALB, VPC Link HTTP API, `X-API-Key` auth, CI, and runbook — [infra/aws/main.tf](infra/aws/main.tf)
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  Op["Operator (CLI / live_demo.py / HTTPS)"] --> Api["FastAPI + X-API-Key (ECS Fargate)"]
+  Op["Operator (CLI / live_demo.py)"] --> Api["FastAPI + X-API-Key (ECS Fargate)"]
   Api --> Graph["LangGraph StateGraph (MemorySaver)"]
-  Graph --> Planner["1. Planner Agent (Gemini LLM + Tool Calling)"]
-  Planner <-->|"search_sops / recall_mission_memory"| Pinecone["Pinecone Serverless (us-east-1, 768-dim)"]
-  Planner --> Safety["2. Deterministic Safety Gate (100% Python, unbypassable)"]
-  Safety -->|"BLOCKED (>120m, NFZ, <30% batt, >12m/s wind)"| Stop["Blocked (PX4 never arms)"]
-  Safety -->|"HIGH_RISK (>=80m, <45% batt, >=9m/s wind)"| Hitl["HITL interrupt() Approve / Reject"]
-  Hitl -->|"Rejected"| Abort["REJECTED_HITL (PX4 never arms)"]
-  Hitl -->|"Approved"| Exec["3. Executor Agent (MAVSDK 4.3.0 Sync)"]
-  Safety -->|"LOW_RISK"| Exec
-  Exec <-->|"MAVLink UDP (127.0.0.1 / px4:14580)"| Px4["Headless PX4 SITL (sihsim_quadx v1.18.0) + Auto-RTH"]
-  Exec -->|"COMPLETED + image provided"| Perc["4. Perception Agent (Gemini VLM, Strict JSON)"]
-  Perc -->|"Write mission summary"| Pinecone
-  Graph -.->|"APAC Tracing"| Ls["LangSmith (APAC Endpoint)"]
+  Graph --> Plan["Planner LLM (Gemini + Tools)"]
+  Plan <-->|"SOPs & memory"| Pin["Pinecone Serverless (us-east-1)"]
+  Plan --> Safe["Deterministic Safety (Python)"]
+  Safe -->|"BLOCKED"| Stop["Stop (PX4 never arms)"]
+  Safe -->|"HIGH risk"| Hitl["HITL interrupt() (y/N)"]
+  Hitl -->|"n"| Stop
+  Hitl -->|"y"| Exec["Executor Agent (MAVSDK)"]
+  Safe -->|"LOW risk"| Exec
+  Exec <-->|"MAVLink UDP (127.0.0.1)"| Px4["Headless PX4 SITL (sihsim_quadx)"]
+  Exec -->|"Optional image"| Vlm["Perception Agent (Gemini VLM)"]
+  Vlm -->|"Write summary"| Pin
+  Graph -.->|"APAC traces"| Ls["LangSmith"]
 ```
 
----
+## Demo
+Demo video: [link coming]
 
-## 10-Goal Proof Table (Observed Real Numbers Only)
+![LangSmith APAC trace](docs/screenshots/langsmith-trace.png)
+![ECS Fargate running containers](docs/screenshots/ecs-running.png)
+![CloudWatch dual-container logs](docs/screenshots/cloudwatch-logs.png)
 
-| # | Capability / Goal | Real Implementation | Observed Result |
-|---:|---|---|---|
-| 1 | **4-Agent LangGraph Orchestration** | `Planner -> Safety -> HITL interrupt() -> Executor -> Perception` ([`graph.py`](src/skycrew/graph.py)) | Live E2E Approve & Reject proven locally and on AWS (`COMPLETED` / `REJECTED_HITL`) |
-| 2 | **Real Headless PX4 SITL Simulator** | `px4io/px4-sitl:v1.18.0` (`sihsim_quadx`) + `mavsdk 4.3.0` ([`mavsdk_client.py`](src/skycrew/sim/mavsdk_client.py)) | Normal flight (`30.15m` local, `85.28m` AWS) + threshold-triggered sim battery Auto-RTH + real mid-flight operator-abort Auto-RTH ([`sample_operator_abort_log.json`](docs/sample_operator_abort_log.json)) |
-| 3 | **Deterministic Safety & Injection Defense** | Pure Python polygon/leg NFZ, ceiling, battery & wind gates ([`safety.py`](src/skycrew/agents/safety.py)) | `200m` unsafe mission blocked before arming; **3/3 prompt-injection tests pass** ([`test_api_and_security.py`](tests/skycrew/test_api_and_security.py)) |
-| 4 | **Pinecone RAG & Persistent Memory** | 65 synthetic SOPs (`sops_airspace`) + `mission_memory`, `gemini-embedding-001` 768-dim | **96.0%** accuracy on easy AI-written 100-query sanity set (4 misses kept), **100.0%** recall@5, **100.0%** independent groundedness (**0** fabricated citations), **100.0%** unanswerable abstention, median `1568.51 ms` |
-| 5 | **Remote VLM Benchmark (VisDrone)** | `gemini-3.5-flash-lite` on 36 VisDrone2019-DET-val frames (max `1024 px`, zero retries) | **`0.0%` invalid JSON** (`36/36`), `94.92%` presence recall, `p50=2374.60 ms`, `p95=4701.32 ms`, local client RSS `81.58 MB` (see slice table below) |
-| 6 | **LangSmith APAC Observability & Cost** | `LANGSMITH_ENDPOINT=https://apac.api.smith.langchain.com` + token tracker ([`telemetry_cost.py`](src/skycrew/telemetry_cost.py)) | Live traces logged per run; `/metrics` reports real token counts & USD estimates |
-| 7 | **FastAPI + API Key Auth + Async Missions** | `GET /health` public; `X-API-Key` required on `/sops/query`, `/missions*`, `/metrics` ([`api.py`](src/skycrew/api.py)) | `401` without key; `POST /missions` returns `202` immediately (`~226 ms` on AWS) |
-| 8 | **Docker Footprint (< 4 GB Cap)** | Multi-container `docker-compose.yml` + strict `.dockerignore` verified in CI | `skycrew-px4` **`12.38 MiB`** + `skycrew-app` **`103.5 MiB`** = **`115.9 MiB`** total locally (`< 4 GB`) |
-| 9 | **Live AWS Deployment (`ap-south-1`)** | ECS Fargate (1 task: `skycrew` + `px4` over `127.0.0.1`) + internal ALB + free VPC Link + HTTP API HTTPS + Secrets Manager | Load test: `/health` **50/50** (`p50=432.02 ms`, `p95=1667.56 ms`); `/sops/query` **10/10** (**0** `504`s, `p50=1376.18 ms`, `p95=1983.41 ms`); server RSS `148.17 MB` |
-| 10 | **Tests, Linting & CI** | Unit suite + Ruff + Docker `.dockerignore` build check ([`skycrew-ci.yml`](.github/workflows/skycrew-ci.yml)) | **58/58** `pytest` passing, `ruff` **0** errors, CI requires zero API keys or live PX4 |
-
-### VisDrone VLM Benchmark by Slice (`eval/vlm_bench.py`)
-
-Measured remotely via Google Gemini API (`gemini-3.5-flash-lite`) across 36 images (`9` per slice, `0` retries, client RSS `81.58 MB`):
-
-| Slice | Images | Invalid JSON | Total MAE | Mean Rel. Error | Signed Bias | Presence Recall | `p50` Latency | `p95` Latency |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bright_sparse` | 9 | `0.0%` | `1.44` | `26.32%` | `-0.78` | `100.0%` | `2126.06 ms` | `4437.27 ms` |
-| `bright_crowded` | 9 | `0.0%` | `99.00` | `42.57%` | `-99.00` | `100.0%` | `2469.14 ms` | `18179.39 ms` *(1 `28.33s` remote spike, 0 retries)* |
-| `darker_sparse` | 9 | `0.0%` | `1.89` | `28.97%` | `-1.89` | `76.92%` | `2567.35 ms` | `3668.46 ms` |
-| `darker_crowded` | 9 | `0.0%` | `80.33` | `50.29%` | `-80.33` | `100.0%` | `2050.89 ms` | `4187.58 ms` |
-| **Overall** | **36** | **`0.0%`** | **`45.67`** | **`37.04%`** | **`-45.50`** | **`94.92%`** | **`2374.60 ms`** | **`4701.32 ms`** |
-
-*VisDrone2019-DET-val (`77.86 MB` zip downloaded locally to ignored `data/visdrone/`) is used under **CC BY-NC-SA 3.0 (non-commercial research & educational use only)**.*
-
----
-
-## How to Run Locally
+## Quick start
+Run locally with Docker Compose (requires `.env` keys from [.env.example](.env.example)):
 
 ```powershell
-# 1. Configure Python env & keys (fail-fast: missing required keys raise SkyCrewConfigError)
-python -m venv .venv
-.\.venv\Scripts\pip install -r requirements-skycrew.txt
-Copy-Item .env.example .env   # fill GEMINI_API_KEY, PINECONE_API_KEY, LANGSMITH_API_KEY, SKYCREW_API_KEY
-
-# 2. Run unit tests & lint (zero API keys or PX4 needed)
-$env:PYTHONPATH = "src;."
-.\.venv\Scripts\python -m pytest tests/skycrew -v
-.\.venv\Scripts\python -m ruff check src/skycrew tests/skycrew eval scripts
-
-# 3. Start headless PX4 SITL + FastAPI service locally
+Copy-Item .env.example .env   # add GEMINI_API_KEY, PINECONE_API_KEY, LANGSMITH_API_KEY, SKYCREW_API_KEY
 docker compose up -d --build
-Invoke-RestMethod http://127.0.0.1:8000/health
-docker stats --no-stream skycrew-px4 skycrew-app
-
-# 4. Run an interactive end-to-end CLI mission (prompts y/N on HIGH_RISK)
-docker compose run --rm skycrew `
-  python -m skycrew.cli mission "Inspect north yard at 85m altitude" `
-  --image /app/data/visdrone/VisDrone2019-DET-val/images/<IMAGE>.jpg
-
-# 5. Or drive the FastAPI / AWS HTTPS endpoint interactively
-.\.venv\Scripts\python scripts/live_demo.py https://<YOUR_API_ENDPOINT> "Inspect north yard at 85m"
+.\.venv\Scripts\python.exe scripts/live_demo.py http://127.0.0.1:8000 "Inspect north yard at 85m"
 ```
 
----
-
-## AWS Deployment & Redeployment (`ap-south-1`)
-
-Infrastructure is defined cleanly with Terraform in [`infra/aws/`](infra/aws/):
-- **1 ECS Fargate task** (`1 vCPU` / `2 GiB`, `LINUX/X86_64`) running **`skycrew`** (`MAVSDK_ADDRESS=udpout://127.0.0.1:14580`, `LANGSMITH_ENDPOINT=https://apac.api.smith.langchain.com`) and mirrored **`px4`** (`entrypoint: ["/opt/px4/bin/px4"]`, `command: ["-d"]`, `PX4_SIM_MODEL=sihsim_quadx`) over shared `awsvpc` loopback (`127.0.0.1`).
-- **Internal ALB** (`internal = true`), security group restricted strictly to the **API Gateway VPC Link V2** security group.
-- **API Gateway HTTP API** providing AWS-managed `https://<api-id>.execute-api.ap-south-1.amazonaws.com` HTTPS without a custom domain.
-- **AWS Secrets Manager** (`skycrew/prod/secrets`): Terraform creates the empty shell only; secret values are written out-of-band so keys never touch `.tfstate` or git.
-- **CloudWatch Logs:** `/ecs/skycrew` capturing both `skycrew` and `px4` streams.
-
-### Redeploy Steps
+Run offline unit tests and lint (`0` keys or PX4 required):
 
 ```powershell
-# Stage A: create ECR repos + empty Secrets Manager shell
-terraform -chdir=infra/aws init
-terraform -chdir=infra/aws apply `
-  -target=aws_ecr_repository.skycrew `
-  -target=aws_ecr_repository.px4 `
-  -target=aws_secretsmanager_secret.app_secrets
-
-# Populate skycrew/prod/secrets with GEMINI_API_KEY, PINECONE_API_KEY, LANGSMITH_API_KEY, SKYCREW_API_KEY
-
-# Stage B: build amd64 image & push both containers to ECR
-aws ecr get-login-password --region ap-south-1 | docker login --username AWS --password-stdin <AWS_ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com
-docker build --platform linux/amd64 -t <AWS_ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com/skycrew:latest .
-docker push <AWS_ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com/skycrew:latest
-docker pull --platform linux/amd64 px4io/px4-sitl:v1.18.0
-docker tag px4io/px4-sitl:v1.18.0 <AWS_ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com/skycrew-px4:v1.18.0
-docker push <AWS_ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com/skycrew-px4:v1.18.0
-
-# Stage D: deploy ECS Fargate + internal ALB + VPC Link + HTTPS HTTP API
-terraform -chdir=infra/aws apply
-
-# Tear down all billed resources when finished
-terraform -chdir=infra/aws destroy
+$env:PYTHONPATH = "src;."
+.\.venv\Scripts\python.exe -m pytest tests/skycrew -v
+.\.venv\Scripts\python.exe -m ruff check src/skycrew tests/skycrew eval scripts
 ```
 
----
+**Deploy to AWS (`ap-south-1`):** Run `terraform -chdir=infra/aws init` and apply the two ECR repos plus empty `skycrew/prod/secrets` shell first, push `linux/amd64` `skycrew:latest` and `skycrew-px4:v1.18.0` to `<AWS_ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com`, populate the 4 keys in Secrets Manager out-of-band, then run `terraform -chdir=infra/aws apply` (and `terraform -chdir=infra/aws destroy` when done).
 
-## Verification Screenshots
+## Engineering decisions
+- **Deterministic safety LLM cannot override:** Polygon NFZs, flight-leg intersections, 120 m AGL ceiling, and battery/wind floors run in pure Python ([safety.py](src/skycrew/agents/safety.py)) after planning.
+- **Headless PX4 SIH (`px4io/px4-sitl:v1.18.0`):** Uses real MAVLink flight state machines, navigator feasibility checks, and RTL without GPU Gazebo overhead (~12.4 MiB RAM).
+- **Zero silent fallbacks:** Missing keys or unreachable simulators raise `SkyCrewConfigError` or `MavsdkFlightError` immediately ([config.py](src/skycrew/config.py)).
+- **One Fargate task, two containers:** Placing `skycrew` and `px4` in one `awsvpc` task lets MAVSDK talk to PX4 over `127.0.0.1:14580` with no cross-node UDP NAT.
+- **API Gateway HTTP API + internal ALB:** Account CloudFront creation hit an AWS verification hold, so HTTP API + free VPC Link V2 provides AWS HTTPS in front of a non-public ALB.
 
-Screenshots of LangSmith APAC traces, CloudWatch dual-container logs, live CLI flights, and AWS Console health checks belong in [`docs/screenshots/`](docs/screenshots/) *(no raw LangSmith URLs or credentials committed)*.
+## Problems I hit and how I fixed them
+1. **PX4 entrypoint routed MAVLink to Windows host:** `px4-entrypoint.sh` rewrote destination IP to `192.168.65.254`; bypassed it with `entrypoint: ["/opt/px4/bin/px4"]`, `command: ["-d"]`, and `PX4_NET_INTERFACE=eth0`.
+2. **`mavsdk 4.3.0` `ConnectionResult` is an `IntEnum`:** `str(SUCCESS) == "0"` broke string checks; compared against `ConnectionResult.SUCCESS` directly.
+3. **`start_mission()` denied right after takeoff:** Waited for both `relative_altitude_m >= 0.85 * target` and `FlightMode.HOLD`, plus a `1.0 s` settle.
+4. **LangSmith `403` on APAC account:** SDK defaulted to the US endpoint; added `LANGSMITH_ENDPOINT` validation with redacted region-mismatch errors.
+5. **Decoupled RAG groundedness:** Stopped coupling citation groundedness to literal fact-token match in [eval/rag_eval.py](eval/rag_eval.py) while keeping all 4 misses.
+6. **Windows 64-bit `GetProcessMemoryInfo` returned `0.0 MB`:** Typed `GetCurrentProcess.restype = HANDLE` in [perception.py](src/skycrew/agents/perception.py) to read real `81.58 MB` RSS.
+7. **One `28.33 s` Gemini tail spike:** Verified `0` retries during the 36-image VLM benchmark; the spike alone pushed `bright_crowded` `p95` to `18.18 s`.
+8. **CloudFront verification hold & cross-region Pinecone:** Switched to API Gateway HTTP API + internal ALB and documented `us-east-1` Pinecone latency in [docs/problems.md](docs/problems.md).
 
----
+## Scope and honesty
+- All 65 SOPs are synthetic and the 96% RAG eval uses 100 AI-written queries, making it an optimistic pipeline check rather than operational accuracy.
+- Headless PX4 SIH has no camera sensor, so the Perception VLM runs on stored VisDrone frames (`"darker"` is brightness-sorted, not true night; safety never uses VLM output).
+- Evaluated in simulation only (not real drones); PX4 SIH battery drains unrealistically fast, so `--min-battery-rth` is paired with a real operator-abort RTH test.
+- The VLM benchmark covers a small 36-image sample with high count error in dense crowds (`-45.5` overall bias).
+- API Gateway HTTP API enforces a hard 30 s integration limit; long missions avoid timeouts via async `POST /missions` (`202`) + polling, though slow synchronous `/sops/query` calls could time out.
+- Mission state and LangGraph `MemorySaver` checkpoints reside in process memory and reset if the ECS container restarts.
 
-## Honest Limitations & Engineering Disclosures
+## Repo map, credits, and license
 
-1. **Synthetic SOPs & AI-written RAG eval set:** All 65 SOPs in [`knowledge/sops/`](knowledge/sops/) are synthetic, and the **96.0%** RAG score comes from an easy AI-written 100-query sanity-check set (likely optimistic — not a measure of real-world operational accuracy). The 4 misses (`Q-004`, `Q-013`, `Q-024`, `Q-031`) are preserved unedited.
-2. **VLM inspects stored VisDrone frames:** Headless PX4 SIH has no simulated camera sensor, so Perception runs on stored VisDrone2019-DET-val images (**CC BY-NC-SA 3.0, research use only**). Only 36 images were evaluated; the `"darker"` slice is brightness-sorted rather than true night (and Gemini often labels it `"bright"`), outputs vary slightly across runs, and **deterministic Safety never depends on VLM output**.
-3. **Simulated PX4 battery drain:** `sihsim_quadx` drains simulated battery unrealistically fast (`100% -> 74%` during takeoff). Therefore the `--min-battery-rth 80` check is labeled *threshold-triggered on simulated battery*, paired with a separate real mid-flight operator-abort Auto-RTH test.
-4. **API Gateway 30-second hard limit:** HTTP API integrations cap at `30s` (non-adjustable). Long drone missions avoid this via async `POST /missions` (`202`) + polling, while heavy concurrent `/sops/query` bursts can still hit `504 Gateway Timeout` if upstream Gemini rate-limit retries exceed 30s.
-5. **Ephemeral mission state & no custom domain:** Mission records and LangGraph `MemorySaver` state live in memory and are lost if the ECS task restarts; the live URL uses AWS's default `*.execute-api.ap-south-1.amazonaws.com` HTTPS endpoint.
-6. **Temporary broad deployer IAM vs. scoped template:** `PowerUserAccess` + `IAMFullAccess` were attached to the temporary `skycrew-deployer` IAM user during deployment; a resource-scoped policy template is included at [`infra/aws/deployer-policy.json`](infra/aws/deployer-policy.json).
-7. **Cross-region Pinecone & CloudFront hold:** Pinecone's free tier is hosted in `us-east-1` (adding cross-region latency from Mumbai `ap-south-1`), and CloudFront creation returned a new-account verification `403 AccessDenied`, so API Gateway HTTP API + VPC Link V2 + internal ALB was used instead (AWS App Runner also closed to new customers on April 30, 2026).
+```text
+src/skycrew/        4-agent LangGraph, MAVSDK executor, safety, RAG, FastAPI app
+tests/skycrew/      58 offline unit & prompt-injection tests
+eval/               rag_eval.py (100 queries), vlm_bench.py (36 frames), load_test.py
+knowledge/sops/     65 synthetic aviation SOPs (SOP-001 .. SOP-065)
+infra/aws/          Terraform for ECS Fargate, internal ALB, VPC Link, HTTP API, Secrets
+scripts/            live_demo.py, prepare_visdrone_subset.py, run_phase2_flight.py
+docs/               problems.md, sample flight logs, demo.gif, screenshots/
+```
 
----
-
-## Problems I Hit and How I Fixed Them
-
-Full root-cause log in [`docs/problems.md`](docs/problems.md). Highlights:
-- **PX4 container routed MAVLink to Windows host (`px4-entrypoint.sh`):** Default entrypoint rewrote `px4-rc.mavlink` to `192.168.65.254` and spammed 52 MB of `pxh>` prompts; bypassed with `entrypoint: ["/opt/px4/bin/px4"]`, `command: ["-d"]`, and `PX4_NET_INTERFACE=eth0`.
-- **`mavsdk 4.3.0` `IntEnum` & post-takeoff `DENIED` race:** `str(ConnectionResult.SUCCESS) == "0"` triggered false errors, and `start_mission()` raced `FlightMode.HOLD`; fixed via enum comparison, waiting for `HOLD`, and requiring `ON_GROUND and not armed` before logging `LANDED`.
-- **LangSmith `403` on APAC account:** SDK defaulted to the US endpoint; added `LANGSMITH_ENDPOINT` config + region-mismatch validation with key redaction.
-- **Groundedness coupled to accuracy & Windows 64-bit RSS bug:** Decoupled citation groundedness in [`eval/rag_eval.py`](eval/rag_eval.py) and fixed `GetCurrentProcess.restype = HANDLE` in [`perception.py`](src/skycrew/agents/perception.py).
-- **CloudFront `403` verification block:** Replaced CloudFront cleanly with an internal ALB (`internal = true`) + free VPC Link V2 + API Gateway HTTP API in `ap-south-1`.
-
----
-
-## License
-
-Licensed under the [MIT License](LICENSE) for SkyCrew source code and tooling.
+SkyCrew started from my earlier `drone-ops` project and was rebuilt cleanly under `src/skycrew/`. Optional VisDrone2019-DET-val images (ignored at runtime under `data/`) are governed by **CC BY-NC-SA 3.0** (non-commercial research and educational use only). Source code is released under the [MIT License](LICENSE).
