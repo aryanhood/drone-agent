@@ -4,7 +4,7 @@ Dynamic Envelope keeps a moving safety box around a flying drone, predicts when 
 
 Package name: `dynamic-envelope`.
 
-![Dynamic Envelope dashboard](https://raw.githubusercontent.com/aryanhood/droneoperations-agent/e9177e7/assets/screenshots/02_dynamic_envelope_map.png)
+![Operations dashboard and live airspace map](assets/dashboard_live_ops.png)
 
 ## How it works
 
