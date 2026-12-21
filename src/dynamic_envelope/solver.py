@@ -9,6 +9,7 @@ from typing import Literal
 from dynamic_envelope.geometry import (
     build_envelope_corners,
     enu_to_latlon,
+    haversine_m,
     inflate_polygon_enu,
     latlon_to_enu,
     point_in_polygon_2d,
@@ -18,11 +19,125 @@ from dynamic_envelope.geometry import (
 from dynamic_envelope.models import (
     AirspaceConfig,
     AvoidanceDecision,
+    DiversionPlan,
     DronePose,
     EnvelopeState,
     GeoPoint,
+    LandingPad,
     ObstacleTrack,
 )
+
+_STRATEGIC_MANNED_CATEGORIES = frozenset({"manned_aircraft", "helicopter", "adsb_aircraft"})
+_STATIC_STRUCTURE_CATEGORIES = frozenset({"crane", "tower", "structure"})
+_STRATEGIC_MIN_HORIZONTAL_CLEARANCE_M = 120.0
+_STRATEGIC_MAX_HORIZONTAL_CLEARANCE_M = 500.0
+_STRATEGIC_VERTICAL_CLEARANCE_M = 30.0
+_STRATEGIC_MIN_HORIZON_S = 60.0
+_STRATEGIC_MIN_STEP_DOWN_ALT_M = 15.0
+
+
+def _normalize_category(category: str) -> str:
+    return category.strip().lower()
+
+
+def _is_strategic_category(category: str) -> bool:
+    return _normalize_category(category) in _STRATEGIC_MANNED_CATEGORIES
+
+
+def _is_static_structure_category(category: str) -> bool:
+    return _normalize_category(category) in _STATIC_STRUCTURE_CATEGORIES
+
+
+def _closing_speed_mps(
+    rel_p: tuple[float, float, float],
+    rel_v: tuple[float, float, float],
+) -> float:
+    dist = math.sqrt(rel_p[0] ** 2 + rel_p[1] ** 2 + rel_p[2] ** 2)
+    if dist <= 1e-6:
+        return math.sqrt(rel_v[0] ** 2 + rel_v[1] ** 2 + rel_v[2] ** 2)
+    radial_closing = -(rel_p[0] * rel_v[0] + rel_p[1] * rel_v[1] + rel_p[2] * rel_v[2]) / dist
+    return max(0.0, radial_closing)
+
+
+def compute_velocity_scaled_clearance(
+    category: str,
+    closing_speed_mps: float,
+    base_radius_m: float = 12.0,
+) -> tuple[float, float]:
+    """Return (horizontal_clearance_m, vertical_clearance_m) scaled by intruder class and closing speed."""
+    if not math.isfinite(closing_speed_mps):
+        raise ValueError("closing_speed_mps must be a finite number")
+    if not math.isfinite(base_radius_m) or base_radius_m <= 0.0:
+        raise ValueError("base_radius_m must be a finite number > 0")
+
+    speed = max(0.0, closing_speed_mps)
+    if _is_strategic_category(category):
+        horiz = min(
+            _STRATEGIC_MAX_HORIZONTAL_CLEARANCE_M,
+            max(_STRATEGIC_MIN_HORIZONTAL_CLEARANCE_M, base_radius_m, speed * 10.0),
+        )
+        vert = max(_STRATEGIC_VERTICAL_CLEARANCE_M, base_radius_m)
+        return (round(horiz, 2), round(vert, 2))
+
+    if _is_static_structure_category(category):
+        horiz = max(base_radius_m, min(30.0, max(15.0, base_radius_m + 3.0 + speed * 0.5)))
+        vert = max(10.0, base_radius_m)
+        return (round(horiz, 2), round(vert, 2))
+
+    return (round(base_radius_m, 2), round(base_radius_m, 2))
+
+
+def compute_effective_horizon(
+    category: str,
+    base_horizon_s: float = 10.0,
+) -> float:
+    """Return lookahead horizon in seconds tailored to intruder traffic class."""
+    if not math.isfinite(base_horizon_s) or base_horizon_s <= 0.0:
+        raise ValueError("base_horizon_s must be a finite number > 0")
+
+    if _is_strategic_category(category):
+        return round(max(_STRATEGIC_MIN_HORIZON_S, base_horizon_s), 2)
+    if _is_static_structure_category(category):
+        return round(max(15.0, base_horizon_s), 2)
+    return round(base_horizon_s, 2)
+
+
+def _check_cylindrical_well_clear(
+    rel_p: tuple[float, float, float],
+    rel_v: tuple[float, float, float],
+    t_cpa_3d: float,
+    horizon_s: float,
+    horiz_threshold: float,
+    vert_threshold: float,
+) -> tuple[bool, bool, float]:
+    """Check current and predicted cylindrical well-clear violation over [0, horizon_s]."""
+    breaching_now = (
+        math.hypot(rel_p[0], rel_p[1]) <= horiz_threshold and abs(rel_p[2]) <= vert_threshold
+    )
+
+    c3_h = math.hypot(rel_p[0] + rel_v[0] * t_cpa_3d, rel_p[1] + rel_v[1] * t_cpa_3d)
+    c3_v = abs(rel_p[2] + rel_v[2] * t_cpa_3d)
+    breach_3d = t_cpa_3d <= horizon_s and c3_h <= horiz_threshold and c3_v <= vert_threshold
+
+    v2_sq = rel_v[0] ** 2 + rel_v[1] ** 2
+    if v2_sq <= 1e-6:
+        t_cpa_2d = 0.0
+    else:
+        t_cpa_2d = max(0.0, min(horizon_s, -(rel_p[0] * rel_v[0] + rel_p[1] * rel_v[1]) / v2_sq))
+    c2_h = math.hypot(rel_p[0] + rel_v[0] * t_cpa_2d, rel_p[1] + rel_v[1] * t_cpa_2d)
+    c2_v = abs(rel_p[2] + rel_v[2] * t_cpa_2d)
+    breach_2d = t_cpa_2d <= horizon_s and c2_h <= horiz_threshold and c2_v <= vert_threshold
+
+    breaching_at_cpa = breach_3d or breach_2d
+    if breach_3d and breach_2d:
+        breach_t = min(t_cpa_3d, t_cpa_2d)
+    elif breach_3d:
+        breach_t = t_cpa_3d
+    elif breach_2d:
+        breach_t = t_cpa_2d
+    else:
+        breach_t = t_cpa_3d
+    return (breaching_now, breaching_at_cpa, round(breach_t, 2))
 
 
 def _extract_latlon(point: GeoPoint | tuple[float, float]) -> tuple[float, float]:
@@ -169,24 +284,121 @@ def compute_rejoin_leg(
     )
 
 
-def _select_constrained_avoidance(
+def select_alternate_landing_pad(
     airspace: AirspaceConfig,
     pose: DronePose,
-    primary_threat: ObstacleTrack,
+    pads: Sequence[LandingPad],
+    wind_mps: float = 0.0,
+    reserve_battery_pct: float = 15.0,
+) -> DiversionPlan | None:
+    """Select the safest reachable Remote Alternate Landing Pad (RALP) given wind, NFZs, and battery."""
+    if not math.isfinite(wind_mps) or wind_mps < 0.0:
+        raise ValueError("wind_mps must be a finite number >= 0.0")
+    if not math.isfinite(reserve_battery_pct) or not (0.0 <= reserve_battery_pct <= 100.0):
+        raise ValueError("reserve_battery_pct must be a finite number in [0.0, 100.0]")
+
+    if not pads:
+        return None
+
+    start_pt = GeoPoint(lat=pose.lat, lon=pose.lon)
+    primary_unavailable = any(pad.is_primary and not pad.available for pad in pads)
+    wind_factor = 1.0 + 0.06 * wind_mps + 0.004 * (wind_mps**2)
+    landing_pct = 1.0 + 0.02 * pose.alt_m
+
+    feasible: list[tuple[float, float, int, str, LandingPad]] = []
+    for pad in pads:
+        if not pad.available:
+            continue
+        if wind_mps > pad.max_wind_mps:
+            continue
+
+        distance_m = haversine_m(pose.lat, pose.lon, pad.location.lat, pad.location.lon)
+        estimated_battery_pct = round(distance_m * 0.0045 * wind_factor + landing_pct, 2)
+        if (
+            estimated_battery_pct > 100.0
+            or (pose.battery_pct - estimated_battery_pct) < reserve_battery_pct
+        ):
+            continue
+
+        seg_steps = max(12, min(60, int(distance_m / 25.0) + 1))
+        cruise_safe = is_segment_geofence_safe(
+            airspace=airspace,
+            start=start_pt,
+            end=pad.location,
+            start_alt_m=pose.alt_m,
+            end_alt_m=pose.alt_m,
+            steps=seg_steps,
+        )
+        if not cruise_safe:
+            continue
+        descent_safe = is_segment_geofence_safe(
+            airspace=airspace,
+            start=pad.location,
+            end=pad.location,
+            start_alt_m=pose.alt_m,
+            end_alt_m=0.0,
+            steps=4,
+        )
+        if not descent_safe:
+            continue
+
+        feasible.append(
+            (
+                distance_m,
+                estimated_battery_pct,
+                0 if not pad.is_primary else 1,
+                pad.pad_id,
+                pad,
+            )
+        )
+
+    if not feasible:
+        return None
+
+    distance_m, estimated_battery_pct, _, _, best_pad = min(feasible)
+    remaining_pct = round(pose.battery_pct - estimated_battery_pct, 2)
+    prefix = (
+        "Primary dock unavailable; diverting to nearest safe alternate pad "
+        if primary_unavailable and not best_pad.is_primary
+        else "Selected nearest geofence-safe landing pad "
+    )
+    reason = (
+        f"{prefix}{best_pad.name} ({distance_m:.0f}m, est. {estimated_battery_pct:.1f}% battery "
+        f"at {wind_mps:.1f} m/s wind, remaining {remaining_pct:.1f}% >= {reserve_battery_pct:.1f}% reserve)"
+    )
+    return DiversionPlan(
+        selected_pad_id=best_pad.pad_id,
+        selected_pad_name=best_pad.name,
+        target=best_pad.location,
+        distance_m=distance_m,
+        estimated_battery_pct=estimated_battery_pct,
+        route_geofence_safe=True,
+        reason=reason,
+    )
+
+
+def _build_track_kinematics(
+    pose: DronePose,
+    tracks_to_check: Sequence[ObstacleTrack],
     safety_radius_m: float,
-    all_tracks: Sequence[ObstacleTrack] = (),
-    cpa_horizon_s: float = 15.0,
-) -> AvoidanceDecision:
-    theta = math.radians(pose.heading_deg)
-    right_e, right_n = math.cos(theta), -math.sin(theta)
-    lateral_step_m = 16.0
-    vertical_step_m = 10.0
-
-    tracks_to_check = list(all_tracks) if all_tracks else [primary_threat]
-    if all(t.track_id != primary_threat.track_id for t in tracks_to_check):
-        tracks_to_check.append(primary_threat)
-
-    track_kinematics: list[
+    threat_horizon_s: float,
+) -> list[
+    tuple[
+        ObstacleTrack,
+        float,
+        float,
+        float,
+        tuple[float, float, float],
+        float,
+        float,
+        float,
+        float,
+        float,
+        float,
+        bool,
+    ]
+]:
+    kinematics: list[
         tuple[
             ObstacleTrack,
             float,
@@ -197,20 +409,248 @@ def _select_constrained_avoidance(
             float,
             float,
             float,
+            float,
+            float,
+            bool,
         ]
     ] = []
     for obs in tracks_to_check:
         obs_e, obs_n = latlon_to_enu(obs.lat, obs.lon, pose.lat, pose.lon)
         obs_u = obs.alt_m - pose.alt_m
+        rel_p = (obs_e, obs_n, obs_u)
         rel_v = (obs.vx_mps - pose.vx_mps, obs.vy_mps - pose.vy_mps, obs.vz_mps - pose.vz_mps)
         orig_dist = math.sqrt(obs_e * obs_e + obs_n * obs_n + obs_u * obs_u)
-        orig_t_cpa, orig_d_cpa = compute_4d_cpa(
-            (obs_e, obs_n, obs_u), rel_v, horizon_s=cpa_horizon_s
+        eff_horizon = compute_effective_horizon(obs.category, threat_horizon_s)
+        obs_cpa_horizon = max(15.0, eff_horizon)
+        orig_t_cpa, orig_d_cpa = compute_4d_cpa(rel_p, rel_v, horizon_s=obs_cpa_horizon)
+        closing_speed = _closing_speed_mps(rel_p, rel_v)
+        horiz_clear, vert_clear = compute_velocity_scaled_clearance(
+            obs.category, closing_speed, safety_radius_m
         )
-        req_clearance = safety_radius_m + obs.radius_m
-        track_kinematics.append(
-            (obs, obs_e, obs_n, obs_u, rel_v, orig_dist, orig_t_cpa, orig_d_cpa, req_clearance)
+        req_horiz = horiz_clear + obs.radius_m
+        req_vert = vert_clear + obs.radius_m
+        cylindrical = _is_strategic_category(obs.category) or _is_static_structure_category(
+            obs.category
         )
+        kinematics.append(
+            (
+                obs,
+                obs_e,
+                obs_n,
+                obs_u,
+                rel_v,
+                orig_dist,
+                orig_t_cpa,
+                orig_d_cpa,
+                obs_cpa_horizon,
+                req_horiz,
+                req_vert,
+                cylindrical,
+            )
+        )
+    return kinematics
+
+
+def _select_strategic_avoidance(
+    airspace: AirspaceConfig,
+    pose: DronePose,
+    primary_threat: ObstacleTrack,
+    track_kinematics: Sequence[
+        tuple[
+            ObstacleTrack,
+            float,
+            float,
+            float,
+            tuple[float, float, float],
+            float,
+            float,
+            float,
+            float,
+            float,
+            float,
+            bool,
+        ]
+    ],
+    landing_pads: Sequence[LandingPad] = (),
+    wind_mps: float = 0.0,
+) -> AvoidanceDecision:
+    """Strategic deconfliction for manned/ADS-B traffic: smooth step-down, RALP diversion, or hold."""
+    reserve_pct = airspace.reserve_battery_pct
+    start_pt = GeoPoint(lat=pose.lat, lon=pose.lon)
+
+    primary_entry = next(
+        entry for entry in track_kinematics if entry[0].track_id == primary_threat.track_id
+    )
+    (_, _, _, _, _, _, orig_t_cpa, _, _, _, primary_req_vert, _) = primary_entry
+
+    # 1. Smooth strategic altitude step-down below manned traffic corridor
+    obs_cpa_alt = primary_threat.alt_m + primary_threat.vz_mps * orig_t_cpa
+    needed_alt = min(primary_threat.alt_m, obs_cpa_alt) - (primary_req_vert + 5.0)
+    cand_alt = max(_STRATEGIC_MIN_STEP_DOWN_ALT_M, min(pose.alt_m - 15.0, needed_alt))
+
+    if pose.alt_m > _STRATEGIC_MIN_STEP_DOWN_ALT_M and cand_alt < pose.alt_m - 1.0:
+        off_alt = cand_alt - pose.alt_m
+        extra_bat = round(0.15 + 0.01 * abs(off_alt), 2)
+        if (
+            0.0 <= cand_alt <= airspace.max_altitude_m
+            and (pose.battery_pct - extra_bat) >= reserve_pct
+            and is_segment_geofence_safe(airspace, start_pt, start_pt, pose.alt_m, cand_alt)
+        ):
+            step_down_safe = True
+            for (
+                _obs,
+                obs_e,
+                obs_n,
+                obs_u,
+                rel_v,
+                _orig_dist,
+                _orig_t_cpa,
+                _orig_d_cpa,
+                obs_cpa_horizon,
+                req_horiz,
+                req_vert,
+                cylindrical,
+            ) in track_kinematics:
+                post_rel_p = (obs_e, obs_n, obs_u - off_alt)
+                post_t_cpa, post_d_cpa = compute_4d_cpa(
+                    post_rel_p, rel_v, horizon_s=obs_cpa_horizon
+                )
+                if cylindrical:
+                    breach_now, breach_cpa, _ = _check_cylindrical_well_clear(
+                        post_rel_p, rel_v, post_t_cpa, obs_cpa_horizon, req_horiz, req_vert
+                    )
+                    if breach_now or breach_cpa:
+                        step_down_safe = False
+                        break
+                else:
+                    post_dist = math.sqrt(
+                        post_rel_p[0] ** 2 + post_rel_p[1] ** 2 + post_rel_p[2] ** 2
+                    )
+                    if post_dist < req_horiz or post_d_cpa < req_horiz:
+                        step_down_safe = False
+                        break
+
+            if step_down_safe:
+                return AvoidanceDecision(
+                    action="ALTITUDE_STEP_DOWN",
+                    deconfliction_mode="STRATEGIC",
+                    triggered_by_track_id=primary_threat.track_id,
+                    offset_east_m=0.0,
+                    offset_north_m=0.0,
+                    offset_alt_m=round(off_alt, 2),
+                    target_lat=pose.lat,
+                    target_lon=pose.lon,
+                    target_alt_m=round(cand_alt, 2),
+                    geofence_safe=True,
+                    battery_safe=True,
+                    extra_battery_pct=extra_bat,
+                    reason=(
+                        f"Strategic {off_alt:+.1f}m altitude step-down yielding vertical well-clear "
+                        f"below {primary_threat.label} (TTC {primary_threat.ttc_s or 0.0:.1f}s)"
+                    ),
+                )
+
+    # 2. Divert to Remote Alternate Landing Pad (RALP) when airspace/vertical clearance is constrained
+    if landing_pads:
+        diversion = select_alternate_landing_pad(
+            airspace=airspace,
+            pose=pose,
+            pads=landing_pads,
+            wind_mps=wind_mps,
+            reserve_battery_pct=reserve_pct,
+        )
+        if diversion is not None:
+            pad_e, pad_n = latlon_to_enu(
+                diversion.target.lat, diversion.target.lon, pose.lat, pose.lon
+            )
+            return AvoidanceDecision(
+                action="DIVERT_ALTERNATE_PAD",
+                deconfliction_mode="STRATEGIC",
+                triggered_by_track_id=primary_threat.track_id,
+                offset_east_m=round(pad_e, 2),
+                offset_north_m=round(pad_n, 2),
+                offset_alt_m=round(-pose.alt_m, 2),
+                target_lat=diversion.target.lat,
+                target_lon=diversion.target.lon,
+                target_alt_m=0.0,
+                geofence_safe=diversion.route_geofence_safe,
+                battery_safe=True,
+                extra_battery_pct=diversion.estimated_battery_pct,
+                reason=(
+                    f"Strategic RALP diversion to {diversion.selected_pad_name} "
+                    f"({diversion.selected_pad_id}, {diversion.distance_m:.0f}m) clearing "
+                    f"{primary_threat.label} (TTC {primary_threat.ttc_s or 0.0:.1f}s)"
+                ),
+            )
+
+    # 3. Strategic hover yield giving way to manned aircraft
+    battery_ok = (pose.battery_pct - 0.15) >= reserve_pct
+    hold_geofence_ok = is_point_geofence_safe(airspace, pose.lat, pose.lon, pose.alt_m)
+    hold_reason = (
+        f"Strategic hold yield for {primary_threat.label}: vertical step-down constrained; yielding airspace to manned traffic"
+        if hold_geofence_ok
+        else f"Strategic hold yield for {primary_threat.label}: current pose violates geofence/altitude limits and no safe strategic path exists"
+    )
+    return AvoidanceDecision(
+        action="HOLD_YIELD",
+        deconfliction_mode="STRATEGIC",
+        triggered_by_track_id=primary_threat.track_id,
+        offset_east_m=0.0,
+        offset_north_m=0.0,
+        offset_alt_m=0.0,
+        target_lat=pose.lat,
+        target_lon=pose.lon,
+        target_alt_m=round(pose.alt_m, 2),
+        geofence_safe=hold_geofence_ok,
+        battery_safe=battery_ok,
+        extra_battery_pct=0.15 if battery_ok else 0.0,
+        reason=hold_reason,
+    )
+
+
+def _select_constrained_avoidance(
+    airspace: AirspaceConfig,
+    pose: DronePose,
+    primary_threat: ObstacleTrack,
+    safety_radius_m: float,
+    all_tracks: Sequence[ObstacleTrack] = (),
+    cpa_horizon_s: float = 15.0,
+    threat_horizon_s: float = 10.0,
+    landing_pads: Sequence[LandingPad] = (),
+    wind_mps: float = 0.0,
+) -> AvoidanceDecision:
+    tracks_to_check = list(all_tracks) if all_tracks else [primary_threat]
+    if all(t.track_id != primary_threat.track_id for t in tracks_to_check):
+        tracks_to_check.append(primary_threat)
+
+    track_kinematics = _build_track_kinematics(
+        pose=pose,
+        tracks_to_check=tracks_to_check,
+        safety_radius_m=safety_radius_m,
+        threat_horizon_s=threat_horizon_s,
+    )
+
+    if _is_strategic_category(primary_threat.category):
+        return _select_strategic_avoidance(
+            airspace=airspace,
+            pose=pose,
+            primary_threat=primary_threat,
+            track_kinematics=track_kinematics,
+            landing_pads=landing_pads,
+            wind_mps=wind_mps,
+        )
+
+    theta = math.radians(pose.heading_deg)
+    right_e, right_n = math.cos(theta), -math.sin(theta)
+    if _is_static_structure_category(primary_threat.category):
+        primary_entry = next(
+            entry for entry in track_kinematics if entry[0].track_id == primary_threat.track_id
+        )
+        lateral_step_m = round(min(35.0, max(16.0, primary_entry[9] + 2.0)), 1)
+        vertical_step_m = round(min(25.0, max(10.0, primary_entry[10] + 2.0)), 1)
+    else:
+        lateral_step_m = 16.0
+        vertical_step_m = 10.0
 
     candidates: list[
         tuple[
@@ -228,7 +668,7 @@ def _select_constrained_avoidance(
             lateral_step_m * right_n,
             0.0,
             0.25,
-            f"16m starboard detour clearing {primary_threat.label}",
+            f"{lateral_step_m:.0f}m starboard detour clearing {primary_threat.label}",
         ),
         (
             "LATERAL_DETOUR_LEFT",
@@ -236,7 +676,7 @@ def _select_constrained_avoidance(
             -lateral_step_m * right_n,
             0.0,
             0.25,
-            f"16m port detour clearing {primary_threat.label}",
+            f"{lateral_step_m:.0f}m port detour clearing {primary_threat.label}",
         ),
         (
             "VERTICAL_CLIMB",
@@ -244,7 +684,7 @@ def _select_constrained_avoidance(
             0.0,
             vertical_step_m,
             0.35,
-            f"+10m vertical climb above {primary_threat.label}",
+            f"+{vertical_step_m:.0f}m vertical climb above {primary_threat.label}",
         ),
     ]
 
@@ -276,15 +716,26 @@ def _select_constrained_avoidance(
             orig_dist,
             orig_t_cpa,
             orig_d_cpa,
-            obs_req,
+            obs_cpa_horizon,
+            req_horiz,
+            req_vert,
+            cylindrical,
         ) in track_kinematics:
             post_rel_p = (obs_e - off_e, obs_n - off_n, obs_u - off_alt)
             post_dist = math.sqrt(post_rel_p[0] ** 2 + post_rel_p[1] ** 2 + post_rel_p[2] ** 2)
-            _, post_d_cpa = compute_4d_cpa(post_rel_p, rel_v, horizon_s=cpa_horizon_s)
+            post_t_cpa, post_d_cpa = compute_4d_cpa(post_rel_p, rel_v, horizon_s=obs_cpa_horizon)
 
-            if post_dist < obs_req or post_d_cpa < obs_req:
+            if cylindrical:
+                breach_now, breach_cpa, _ = _check_cylindrical_well_clear(
+                    post_rel_p, rel_v, post_t_cpa, obs_cpa_horizon, req_horiz, req_vert
+                )
+                if breach_now or breach_cpa:
+                    candidate_safe = False
+                    break
+            elif post_dist < req_horiz or post_d_cpa < req_horiz:
                 candidate_safe = False
                 break
+
             if obs.track_id == primary_threat.track_id and (
                 post_d_cpa < orig_d_cpa or post_dist < orig_dist
             ):
@@ -301,6 +752,7 @@ def _select_constrained_avoidance(
         if candidate_safe:
             return AvoidanceDecision(
                 action=action,
+                deconfliction_mode="TACTICAL",
                 triggered_by_track_id=primary_threat.track_id,
                 offset_east_m=round(off_e, 2),
                 offset_north_m=round(off_n, 2),
@@ -323,6 +775,7 @@ def _select_constrained_avoidance(
     )
     return AvoidanceDecision(
         action="HOLD_YIELD",
+        deconfliction_mode="TACTICAL",
         triggered_by_track_id=primary_threat.track_id,
         offset_east_m=0.0,
         offset_north_m=0.0,
@@ -345,8 +798,10 @@ def evaluate_envelope(
     half_height_m: float = 15.0,
     safety_radius_m: float = 12.0,
     threat_horizon_s: float = 10.0,
+    landing_pads: Sequence[LandingPad] = (),
+    wind_mps: float = 0.0,
 ) -> EnvelopeState:
-    """Evaluate ego-centric moving safety square, 4D CPA/TTC, and constrained avoidance."""
+    """Evaluate ego-centric moving safety square, 4D CPA/TTC, and strategic/tactical avoidance."""
     if not math.isfinite(half_width_m) or half_width_m <= 0.0:
         raise ValueError("half_width_m must be a finite number > 0")
     if not math.isfinite(half_height_m) or half_height_m <= 0.0:
@@ -355,6 +810,8 @@ def evaluate_envelope(
         raise ValueError("safety_radius_m must be a finite number > 0")
     if not math.isfinite(threat_horizon_s) or threat_horizon_s <= 0.0:
         raise ValueError("threat_horizon_s must be a finite number > 0")
+    if not math.isfinite(wind_mps) or wind_mps < 0.0:
+        raise ValueError("wind_mps must be a finite number >= 0.0")
 
     corners = build_envelope_corners(
         pose.lat, pose.lon, half_width_m=half_width_m, heading_deg=pose.heading_deg
@@ -365,12 +822,14 @@ def evaluate_envelope(
     cpa_horizon_s = max(15.0, threat_horizon_s)
 
     evaluated: list[ObstacleTrack] = []
+    track_effective_horizons: dict[str, float] = {}
     sensors_used: set[str] = {"lidar_3d", "mmwave_radar", "adsb", "optical_depth"}
 
     for obs in obstacles:
         sensors_used.update(obs.sensor_sources)
         e_m, n_m = latlon_to_enu(obs.lat, obs.lon, pose.lat, pose.lon)
         u_m = obs.alt_m - pose.alt_m
+        rel_p = (e_m, n_m, u_m)
         dist_m = round(math.sqrt(e_m * e_m + n_m * n_m + u_m * u_m), 2)
 
         body_fwd = e_m * fwd_e + n_m * fwd_n
@@ -382,51 +841,98 @@ def evaluate_envelope(
         )
 
         rel_v = (obs.vx_mps - pose.vx_mps, obs.vy_mps - pose.vy_mps, obs.vz_mps - pose.vz_mps)
-        t_cpa, d_cpa = compute_4d_cpa((e_m, n_m, u_m), rel_v, horizon_s=cpa_horizon_s)
-        collision_threshold = safety_radius_m + obs.radius_m
-        if dist_m <= collision_threshold:
-            ttc: float | None = 0.0
-        elif d_cpa <= collision_threshold and t_cpa <= threat_horizon_s:
-            ttc = t_cpa
-        else:
-            ttc = None
+        strategic = _is_strategic_category(obs.category)
+        static_structure = _is_static_structure_category(obs.category)
+        eff_horizon = compute_effective_horizon(obs.category, threat_horizon_s)
+        track_cpa_horizon = max(15.0, eff_horizon)
+        t_cpa, d_cpa = compute_4d_cpa(rel_p, rel_v, horizon_s=track_cpa_horizon)
 
-        dt_pred = min(max(t_cpa, 1.5), 6.0)
+        closing_speed = _closing_speed_mps(rel_p, rel_v)
+        horiz_clear, vert_clear = compute_velocity_scaled_clearance(
+            obs.category, closing_speed, safety_radius_m
+        )
+        horiz_threshold = horiz_clear + obs.radius_m
+        vert_threshold = vert_clear + obs.radius_m
+
+        if strategic or static_structure:
+            breach_now, breach_cpa, breach_t = _check_cylindrical_well_clear(
+                rel_p, rel_v, t_cpa, eff_horizon, horiz_threshold, vert_threshold
+            )
+            if breach_now:
+                ttc: float | None = 0.0
+            elif breach_cpa:
+                ttc = breach_t
+            else:
+                ttc = None
+        else:
+            collision_threshold = safety_radius_m + obs.radius_m
+            if dist_m <= collision_threshold:
+                ttc = 0.0
+            elif d_cpa <= collision_threshold and t_cpa <= eff_horizon:
+                ttc = t_cpa
+            else:
+                ttc = None
+
+        dt_pred = min(max(t_cpa, 1.5), 10.0 if strategic else 6.0)
         pred_lat, pred_lon = enu_to_latlon(
             obs.vx_mps * dt_pred, obs.vy_mps * dt_pred, obs.lat, obs.lon
         )
         pred_alt = round(max(0.0, obs.alt_m + obs.vz_mps * dt_pred), 2)
 
         threat: Literal["NONE", "MONITOR", "WARNING", "CRITICAL"] = "NONE"
-        if (ttc is not None and ttc <= 6.0) or dist_m <= collision_threshold:
-            threat = "CRITICAL"
-        elif ttc is not None or inside:
-            threat = "WARNING"
-        elif dist_m <= half_width_m * 1.8:
-            threat = "MONITOR"
+        if strategic:
+            if ttc is not None and ttc <= 20.0:
+                threat = "CRITICAL"
+            elif ttc is not None or inside:
+                threat = "WARNING"
+            elif math.hypot(e_m, n_m) <= horiz_threshold * 1.5 and abs(u_m) <= vert_threshold * 1.5:
+                threat = "MONITOR"
+        elif static_structure:
+            if ttc is not None and ttc <= 6.0:
+                threat = "CRITICAL"
+            elif ttc is not None or inside:
+                threat = "WARNING"
+            elif dist_m <= max(half_width_m * 1.8, horiz_threshold * 1.5):
+                threat = "MONITOR"
+        else:
+            collision_threshold = safety_radius_m + obs.radius_m
+            if (ttc is not None and ttc <= 6.0) or dist_m <= collision_threshold:
+                threat = "CRITICAL"
+            elif ttc is not None or inside:
+                threat = "WARNING"
+            elif dist_m <= half_width_m * 1.8:
+                threat = "MONITOR"
 
-        evaluated.append(
-            obs.model_copy(
-                update={
-                    "distance_m": dist_m,
-                    "inside_envelope": inside,
-                    "t_cpa_s": t_cpa,
-                    "d_cpa_m": d_cpa,
-                    "ttc_s": ttc,
-                    "threat_level": threat,
-                    "predicted_lat": pred_lat,
-                    "predicted_lon": pred_lon,
-                    "predicted_alt_m": pred_alt,
-                }
-            )
+        updated_track = obs.model_copy(
+            update={
+                "distance_m": dist_m,
+                "inside_envelope": inside,
+                "t_cpa_s": t_cpa,
+                "d_cpa_m": d_cpa,
+                "ttc_s": ttc,
+                "threat_level": threat,
+                "predicted_lat": pred_lat,
+                "predicted_lon": pred_lon,
+                "predicted_alt_m": pred_alt,
+            }
         )
+        evaluated.append(updated_track)
+        track_effective_horizons[updated_track.track_id] = eff_horizon
 
     threat_rank = {"CRITICAL": 3, "WARNING": 2, "MONITOR": 1, "NONE": 0}
     avoid_candidates = [
         t
         for t in evaluated
         if t.threat_level == "CRITICAL"
-        or (t.threat_level == "WARNING" and t.ttc_s is not None and t.ttc_s <= 8.0)
+        or (
+            t.threat_level == "WARNING"
+            and t.ttc_s is not None
+            and (
+                t.ttc_s <= track_effective_horizons[t.track_id]
+                if _is_strategic_category(t.category)
+                else t.ttc_s <= 8.0
+            )
+        )
     ]
 
     if avoid_candidates:
@@ -445,11 +951,19 @@ def evaluate_envelope(
             safety_radius_m=safety_radius_m,
             all_tracks=evaluated,
             cpa_horizon_s=cpa_horizon_s,
+            threat_horizon_s=threat_horizon_s,
+            landing_pads=landing_pads,
+            wind_mps=wind_mps,
         )
         status: Literal["CLEAR", "TRACKING", "AVOIDING"] = "AVOIDING"
     elif any(t.inside_envelope or t.threat_level in {"WARNING", "MONITOR"} for t in evaluated):
+        has_strategic = any(
+            _is_strategic_category(t.category) and t.threat_level in {"WARNING", "MONITOR"}
+            for t in evaluated
+        )
         avoidance = AvoidanceDecision(
             action="NONE",
+            deconfliction_mode="STRATEGIC" if has_strategic else "TACTICAL",
             reason="Tracking object near safety envelope; no collision course predicted",
         )
         status = "TRACKING"

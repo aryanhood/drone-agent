@@ -11,18 +11,23 @@ from pydantic import ValidationError
 from dynamic_envelope import (
     AirspaceConfig,
     AvoidanceDecision,
+    DiversionPlan,
     DronePose,
     EnvelopeState,
     GeoPoint,
+    LandingPad,
     NoFlyZone,
     ObstacleTrack,
     build_envelope_corners,
     compute_4d_cpa,
+    compute_effective_horizon,
     compute_rejoin_leg,
+    compute_velocity_scaled_clearance,
     evaluate_envelope,
     is_point_geofence_safe,
     is_segment_geofence_safe,
     pose_from_dji_osd,
+    select_alternate_landing_pad,
 )
 from dynamic_envelope.geometry import (
     enu_to_latlon,
@@ -796,6 +801,480 @@ def test_evaluate_envelope_pred_alt_floor_heading_wrap_and_param_validation() ->
         {"safety_radius_m": 0.0},
         {"threat_horizon_s": -5.0},
         {"safety_radius_m": float("nan")},
+        {"wind_mps": -1.0},
     ):
         with pytest.raises(ValueError):
             evaluate_envelope(airspace, pose, [], **kwargs)
+
+
+# --- Velocity-scaled strategic well-clear, intruder class profiles & RALP diversion ---
+
+
+def _geo_at(origin: GeoPoint, east_m: float, north_m: float) -> GeoPoint:
+    lat, lon = enu_to_latlon(east_m, north_m, origin.lat, origin.lon)
+    return GeoPoint(lat=lat, lon=lon)
+
+
+def _large_airspace(max_altitude_m: float = 120.0) -> AirspaceConfig:
+    origin = GeoPoint(lat=51.8830, lon=4.3540)
+    perimeter = _rect_poly_enu(origin, -1500.0, 1500.0, -1500.0, 1500.0)
+    return AirspaceConfig(
+        origin=origin,
+        perimeter=perimeter,
+        no_fly_zones=[],
+        max_altitude_m=max_altitude_m,
+        reserve_battery_pct=20.0,
+    )
+
+
+def test_compute_velocity_scaled_clearance_and_effective_horizon_profiles() -> None:
+    # Manned / ADS-B traffic: velocity-scaled well-clear [120m..500m], 30m vertical, 60s horizon
+    assert compute_velocity_scaled_clearance("manned_aircraft", 5.0, 12.0) == (120.0, 30.0)
+    assert compute_velocity_scaled_clearance("helicopter", 30.0, 12.0) == (300.0, 30.0)
+    assert compute_velocity_scaled_clearance("adsb_aircraft", 80.0, 12.0) == (500.0, 30.0)
+    assert compute_effective_horizon("manned_aircraft", 10.0) == 60.0
+    assert compute_effective_horizon("helicopter", 75.0) == 75.0
+    assert compute_effective_horizon("adsb_aircraft", 10.0) == 60.0
+
+    # Static / slow structures: 15-30m horizontal buffer, 15s minimum horizon
+    crane_h, crane_v = compute_velocity_scaled_clearance("crane", 0.0, 12.0)
+    assert 15.0 <= crane_h <= 30.0
+    assert crane_v >= 12.0
+    tower_h, _ = compute_velocity_scaled_clearance("tower", 10.0, 12.0)
+    assert 15.0 <= tower_h <= 30.0
+    struct_h, _ = compute_velocity_scaled_clearance("structure", 60.0, 12.0)
+    assert struct_h == 30.0
+    assert compute_effective_horizon("crane", 10.0) == 15.0
+
+    # UAV / drone / unknown: exact existing base radius and horizon
+    assert compute_velocity_scaled_clearance("uav", 15.0, 12.0) == (12.0, 12.0)
+    assert compute_velocity_scaled_clearance("drone", 20.0, 14.0) == (14.0, 14.0)
+    assert compute_velocity_scaled_clearance("unknown", 10.0, 12.0) == (12.0, 12.0)
+    assert compute_effective_horizon("uav", 10.0) == 10.0
+    assert compute_effective_horizon("drone", 10.0) == 10.0
+
+    with pytest.raises(ValueError, match="closing_speed_mps"):
+        compute_velocity_scaled_clearance("uav", float("nan"), 12.0)
+    with pytest.raises(ValueError, match="base_radius_m"):
+        compute_velocity_scaled_clearance("uav", 5.0, 0.0)
+    with pytest.raises(ValueError, match="base_horizon_s"):
+        compute_effective_horizon("manned_aircraft", -1.0)
+
+
+def test_strategic_manned_aircraft_60s_lookahead_triggers_altitude_step_down() -> None:
+    airspace = _large_airspace()
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=65.0,
+        heading_deg=0.0,
+        vy_mps=5.0,
+        battery_pct=82.0,
+    )
+    # Helicopter 1,500m North closing at 50 m/s -> t_cpa = 30s (detected only with 60s lookahead)
+    heli_pt = _geo_at(airspace.origin, 0.0, 1500.0)
+    heli = ObstacleTrack(
+        track_id="trk_heli_strategic",
+        label="ADS-B Medevac Helicopter",
+        category="helicopter",
+        sensor_sources=["adsb"],
+        lat=heli_pt.lat,
+        lon=heli_pt.lon,
+        alt_m=80.0,
+        vy_mps=-45.0,
+        radius_m=5.0,
+    )
+
+    state = evaluate_envelope(airspace, pose, [heli], threat_horizon_s=10.0)
+    assert state.status == "AVOIDING"
+    assert state.tracks[0].t_cpa_s is not None and abs(state.tracks[0].t_cpa_s - 30.0) < 0.5
+    assert state.tracks[0].ttc_s is not None and abs(state.tracks[0].ttc_s - 30.0) < 0.5
+    assert state.avoidance.deconfliction_mode == "STRATEGIC"
+    assert state.avoidance.action == "ALTITUDE_STEP_DOWN"
+    assert state.avoidance.offset_alt_m < 0.0
+    assert state.avoidance.target_alt_m is not None and state.avoidance.target_alt_m <= 40.0
+    assert state.avoidance.geofence_safe is True
+    assert state.avoidance.battery_safe is True
+
+
+def test_strategic_manned_aircraft_vertically_separated_no_false_alarm() -> None:
+    airspace = _large_airspace()
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=40.0,
+        heading_deg=0.0,
+        vy_mps=5.0,
+        battery_pct=80.0,
+    )
+    # ADS-B aircraft overhead at 105m AGL (65m vertical separation > 30m + 5m well-clear)
+    ac_pt = _geo_at(airspace.origin, 0.0, 900.0)
+    aircraft = ObstacleTrack(
+        track_id="trk_adsb_high",
+        label="ADS-B Cessna",
+        category="adsb_aircraft",
+        sensor_sources=["adsb"],
+        lat=ac_pt.lat,
+        lon=ac_pt.lon,
+        alt_m=105.0,
+        vy_mps=-45.0,
+        radius_m=5.0,
+    )
+
+    state = evaluate_envelope(airspace, pose, [aircraft])
+    assert state.tracks[0].ttc_s is None
+    assert state.status != "AVOIDING"
+    assert state.avoidance.action == "NONE"
+
+
+def test_strategic_manned_aircraft_congested_diverts_to_alternate_pad() -> None:
+    airspace = _large_airspace()
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=36.0,
+        heading_deg=0.0,
+        vy_mps=5.0,
+        battery_pct=75.0,
+    )
+    # Low-altitude manned helicopter at 38m AGL -> step-down to 15m floor gives only 23m (< 35m vert clear)
+    heli_pt = _geo_at(airspace.origin, 0.0, 1000.0)
+    heli = ObstacleTrack(
+        track_id="trk_low_heli",
+        label="Low-Altitude Patrol Helicopter",
+        category="manned_aircraft",
+        sensor_sources=["adsb"],
+        lat=heli_pt.lat,
+        lon=heli_pt.lon,
+        alt_m=38.0,
+        vy_mps=-45.0,
+        radius_m=5.0,
+    )
+    pads = [
+        LandingPad(
+            pad_id="dock_home",
+            name="Primary Home Dock",
+            location=_geo_at(airspace.origin, 0.0, -100.0),
+            available=False,
+            is_primary=True,
+        ),
+        LandingPad(
+            pad_id="ralp_west",
+            name="West Perimeter RALP",
+            location=_geo_at(airspace.origin, -220.0, -50.0),
+            available=True,
+            is_primary=False,
+        ),
+    ]
+
+    state = evaluate_envelope(airspace, pose, [heli], landing_pads=pads, wind_mps=4.0)
+    assert state.status == "AVOIDING"
+    assert state.avoidance.deconfliction_mode == "STRATEGIC"
+    assert state.avoidance.action == "DIVERT_ALTERNATE_PAD"
+    assert state.avoidance.target_lat == pads[1].location.lat
+    assert state.avoidance.target_lon == pads[1].location.lon
+    assert state.avoidance.target_alt_m == 0.0
+    assert state.avoidance.geofence_safe is True
+    assert state.avoidance.battery_safe is True
+
+
+def test_strategic_manned_aircraft_without_pads_falls_back_to_strategic_hold_yield() -> None:
+    airspace = _large_airspace()
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=35.0,
+        heading_deg=0.0,
+        vy_mps=5.0,
+        battery_pct=85.0,
+    )
+    # Fast low helicopter -> solver must NOT pretend a 16m lateral sidestep works; falls back to HOLD_YIELD
+    heli_pt = _geo_at(airspace.origin, 0.0, 600.0)
+    heli = ObstacleTrack(
+        track_id="trk_fast_heli",
+        label="Coast Guard Helicopter",
+        category="manned_aircraft",
+        sensor_sources=["adsb"],
+        lat=heli_pt.lat,
+        lon=heli_pt.lon,
+        alt_m=36.0,
+        vy_mps=-45.0,
+        radius_m=5.0,
+    )
+
+    state = evaluate_envelope(airspace, pose, [heli])
+    assert state.status == "AVOIDING"
+    assert state.avoidance.deconfliction_mode == "STRATEGIC"
+    assert state.avoidance.action == "HOLD_YIELD"
+    assert state.avoidance.geofence_safe is True
+
+
+def test_static_structure_profile_applies_wider_buffer_and_tactical_detour() -> None:
+    airspace = _large_airspace()
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=35.0,
+        heading_deg=0.0,
+        vy_mps=5.0,
+        battery_pct=85.0,
+    )
+    tower_pt = _geo_at(airspace.origin, 0.0, 22.0)
+    tower = ObstacleTrack(
+        track_id="trk_tower",
+        label="Radio Lattice Tower",
+        category="tower",
+        sensor_sources=["static_map", "lidar_3d"],
+        lat=tower_pt.lat,
+        lon=tower_pt.lon,
+        alt_m=35.0,
+        radius_m=3.0,
+    )
+
+    state = evaluate_envelope(airspace, pose, [tower])
+    assert state.status == "AVOIDING"
+    assert state.avoidance.deconfliction_mode == "TACTICAL"
+    assert state.avoidance.action == "LATERAL_DETOUR_RIGHT"
+    assert state.avoidance.offset_east_m >= 18.0
+    assert state.avoidance.geofence_safe is True
+
+
+def test_select_alternate_landing_pad_primary_jammed_picks_nearest_safe_ralp() -> None:
+    airspace = _large_airspace()
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=40.0,
+        battery_pct=65.0,
+    )
+    pads = [
+        LandingPad(
+            pad_id="dock_primary",
+            name="Dock 1 (Primary)",
+            location=_geo_at(airspace.origin, 50.0, 0.0),
+            available=False,
+            is_primary=True,
+        ),
+        LandingPad(
+            pad_id="ralp_far",
+            name="North Substation Pad",
+            location=_geo_at(airspace.origin, 0.0, 600.0),
+            available=True,
+            is_primary=False,
+        ),
+        LandingPad(
+            pad_id="ralp_near",
+            name="East Helipad RALP",
+            location=_geo_at(airspace.origin, 250.0, 0.0),
+            available=True,
+            is_primary=False,
+        ),
+    ]
+
+    plan = select_alternate_landing_pad(
+        airspace, pose, pads, wind_mps=3.0, reserve_battery_pct=15.0
+    )
+    assert plan is not None
+    assert plan.selected_pad_id == "ralp_near"
+    assert plan.selected_pad_name == "East Helipad RALP"
+    assert plan.target == pads[2].location
+    assert abs(plan.distance_m - 250.0) < 2.0
+    assert plan.route_geofence_safe is True
+    assert "Primary dock unavailable" in plan.reason
+
+
+def test_select_alternate_landing_pad_skips_nfz_blocked_pad_and_picks_clear_pad() -> None:
+    airspace = _large_airspace()
+    # NFZ wall directly East at E=+80..+120m blocking direct flight to East pad
+    wall_nfz = NoFlyZone(
+        nfz_id="nfz_wall_east",
+        name="High-Voltage Switchyard",
+        polygon=_rect_poly_enu(airspace.origin, 80.0, 120.0, -300.0, 300.0),
+        min_alt_m=0.0,
+        max_alt_m=120.0,
+        buffer_m=15.0,
+    )
+    airspace = airspace.model_copy(update={"no_fly_zones": [wall_nfz]})
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=40.0,
+        battery_pct=70.0,
+    )
+    pads = [
+        LandingPad(
+            pad_id="ralp_blocked_east",
+            name="East Pad Behind Switchyard",
+            location=_geo_at(airspace.origin, 220.0, 0.0),
+            available=True,
+        ),
+        LandingPad(
+            pad_id="ralp_clear_west",
+            name="West Open Pad",
+            location=_geo_at(airspace.origin, -400.0, 0.0),
+            available=True,
+        ),
+    ]
+
+    plan = select_alternate_landing_pad(airspace, pose, pads)
+    assert plan is not None
+    assert plan.selected_pad_id == "ralp_clear_west"
+    assert plan.route_geofence_safe is True
+
+
+def test_select_alternate_landing_pad_respects_wind_limit_and_wind_battery_penalty() -> None:
+    airspace = _large_airspace()
+    pose_high_bat = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=30.0,
+        battery_pct=60.0,
+    )
+    pads = [
+        LandingPad(
+            pad_id="ralp_exposed",
+            name="Exposed Roof Pad",
+            location=_geo_at(airspace.origin, 150.0, 0.0),
+            available=True,
+            max_wind_mps=8.0,
+        ),
+        LandingPad(
+            pad_id="ralp_sheltered",
+            name="Sheltered Ground Pad",
+            location=_geo_at(airspace.origin, 350.0, 0.0),
+            available=True,
+            max_wind_mps=14.0,
+        ),
+    ]
+    # Wind 10 m/s exceeds exposed pad limit (8 m/s) -> picks sheltered pad
+    plan = select_alternate_landing_pad(airspace, pose_high_bat, pads, wind_mps=10.0)
+    assert plan is not None
+    assert plan.selected_pad_id == "ralp_sheltered"
+
+    # Wind penalty on battery: 1,000m pad with 23% battery (15% reserve -> 8% budget)
+    # Calm (0 m/s): ~6.1% needed -> reachable; Strong wind (10 m/s): ~10.6% needed -> rejected!
+    far_pad = [
+        LandingPad(
+            pad_id="ralp_1km",
+            name="1km Outpost Pad",
+            location=_geo_at(airspace.origin, 1000.0, 0.0),
+            available=True,
+            max_wind_mps=15.0,
+        )
+    ]
+    pose_tight_bat = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=30.0,
+        battery_pct=23.0,
+    )
+    calm_plan = select_alternate_landing_pad(
+        airspace, pose_tight_bat, far_pad, wind_mps=0.0, reserve_battery_pct=15.0
+    )
+    windy_plan = select_alternate_landing_pad(
+        airspace, pose_tight_bat, far_pad, wind_mps=10.0, reserve_battery_pct=15.0
+    )
+    assert calm_plan is not None
+    assert calm_plan.estimated_battery_pct < 8.0
+    assert windy_plan is None
+
+
+def test_select_alternate_landing_pad_returns_none_when_none_reachable() -> None:
+    airspace = _large_airspace()
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=35.0,
+        battery_pct=16.0,
+    )
+    assert select_alternate_landing_pad(airspace, pose, []) is None
+
+    unavailable_only = [
+        LandingPad(
+            pad_id="dock_1",
+            name="Offline Dock",
+            location=_geo_at(airspace.origin, 50.0, 0.0),
+            available=False,
+            is_primary=True,
+        )
+    ]
+    assert select_alternate_landing_pad(airspace, pose, unavailable_only) is None
+
+    # Available pad outside battery reserve (16% - landing_pct < 15% reserve)
+    out_of_battery = [
+        LandingPad(
+            pad_id="ralp_1",
+            name="Pad 1",
+            location=_geo_at(airspace.origin, 200.0, 0.0),
+            available=True,
+        )
+    ]
+    assert (
+        select_alternate_landing_pad(airspace, pose, out_of_battery, reserve_battery_pct=15.0)
+        is None
+    )
+
+
+def test_select_alternate_landing_pad_rejects_descent_nfz_and_invalid_inputs() -> None:
+    airspace = _large_airspace()
+    # Low-altitude NFZ (0-20m) directly over the pad: cruise at 40m is clear, descent to 0m is blocked
+    pad_loc = _geo_at(airspace.origin, 200.0, 0.0)
+    low_nfz = NoFlyZone(
+        nfz_id="ground_hazard",
+        name="Active Construction Zone",
+        polygon=_rect_poly_enu(airspace.origin, 180.0, 220.0, -20.0, 20.0),
+        min_alt_m=0.0,
+        max_alt_m=20.0,
+        buffer_m=5.0,
+    )
+    airspace = airspace.model_copy(update={"no_fly_zones": [low_nfz]})
+    pose = DronePose(lat=airspace.origin.lat, lon=airspace.origin.lon, alt_m=40.0, battery_pct=80.0)
+    pads = [LandingPad(pad_id="ralp_low_nfz", name="Hazard Pad", location=pad_loc, available=True)]
+
+    assert select_alternate_landing_pad(airspace, pose, pads) is None
+
+    with pytest.raises(ValueError, match="wind_mps"):
+        select_alternate_landing_pad(airspace, pose, pads, wind_mps=-2.0)
+    with pytest.raises(ValueError, match="reserve_battery_pct"):
+        select_alternate_landing_pad(airspace, pose, pads, reserve_battery_pct=105.0)
+    with pytest.raises(ValidationError):
+        LandingPad(pad_id="bad", name="Bad Pad", location=pad_loc, max_wind_mps=float("nan"))
+    with pytest.raises(ValidationError):
+        DiversionPlan(
+            selected_pad_id="p1",
+            selected_pad_name="Pad 1",
+            target=pad_loc,
+            distance_m=float("inf"),
+            estimated_battery_pct=5.0,
+            route_geofence_safe=True,
+            reason="invalid",
+        )
+
+
+def test_tactical_uav_and_drone_keep_tactical_deconfliction_mode() -> None:
+    airspace = _open_airspace()
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=30.0,
+        heading_deg=0.0,
+        vy_mps=5.0,
+        battery_pct=85.0,
+    )
+    o_pt = _geo_at(airspace.origin, 0.0, 14.0)
+    for cat in ("uav", "drone"):
+        threat = ObstacleTrack(
+            track_id=f"trk_{cat}",
+            label=f"Nearby {cat.upper()}",
+            category=cat,
+            lat=o_pt.lat,
+            lon=o_pt.lon,
+            alt_m=30.0,
+            vy_mps=-5.0,
+            radius_m=3.0,
+        )
+        state = evaluate_envelope(airspace, pose, [threat])
+        assert state.status == "AVOIDING"
+        assert state.avoidance.deconfliction_mode == "TACTICAL"
+        assert state.avoidance.action == "LATERAL_DETOUR_RIGHT"
+        assert state.avoidance.offset_east_m == 16.0

@@ -76,9 +76,7 @@ class ObstacleTrack(BaseModel):
 
     track_id: str = Field(default_factory=_track_id)
     label: str = Field(default="Moving Obstacle", min_length=1)
-    category: Literal["crane", "vessel_mast", "uav", "manned_aircraft", "bird_flock", "unknown"] = (
-        "unknown"
-    )
+    category: str = Field(default="unknown", min_length=1)
     sensor_sources: list[
         Literal["lidar_3d", "mmwave_radar", "adsb", "optical_depth", "static_map"]
     ] = Field(default_factory=lambda: ["lidar_3d", "mmwave_radar"])
@@ -110,8 +108,11 @@ class AvoidanceDecision(BaseModel):
         "LATERAL_DETOUR_RIGHT",
         "LATERAL_DETOUR_LEFT",
         "VERTICAL_CLIMB",
+        "ALTITUDE_STEP_DOWN",
         "HOLD_YIELD",
+        "DIVERT_ALTERNATE_PAD",
     ] = "NONE"
+    deconfliction_mode: Literal["TACTICAL", "STRATEGIC"] = "TACTICAL"
     triggered_by_track_id: str | None = None
     offset_east_m: float = 0.0
     offset_north_m: float = 0.0
@@ -123,6 +124,33 @@ class AvoidanceDecision(BaseModel):
     battery_safe: bool = True
     extra_battery_pct: float = Field(default=0.0, ge=0.0)
     reason: str = "Envelope clear"
+
+
+class LandingPad(BaseModel):
+    """Primary dock or Remote Alternate Landing Pad (RALP) diversion candidate."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    pad_id: str = Field(..., min_length=1)
+    name: str = Field(..., min_length=1)
+    location: GeoPoint
+    available: bool = True
+    is_primary: bool = False
+    max_wind_mps: float = Field(default=12.0, ge=0.0, le=50.0)
+
+
+class DiversionPlan(BaseModel):
+    """Validated Remote Alternate Landing Pad (RALP) diversion plan."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    selected_pad_id: str = Field(..., min_length=1)
+    selected_pad_name: str = Field(..., min_length=1)
+    target: GeoPoint
+    distance_m: float = Field(..., ge=0.0)
+    estimated_battery_pct: float = Field(..., ge=0.0, le=100.0)
+    route_geofence_safe: bool = True
+    reason: str = Field(..., min_length=1)
 
 
 class EnvelopeState(BaseModel):
