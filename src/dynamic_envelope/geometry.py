@@ -29,11 +29,20 @@ def latlon_to_enu(lat: float, lon: float, origin_lat: float, origin_lon: float) 
 
 
 def enu_to_latlon(east_m: float, north_m: float, origin_lat: float, origin_lon: float) -> Point2D:
-    """Inverse project local East-North meters back to WGS84 (lat, lon)."""
+    """Inverse project local East-North meters back to WGS84 (lat, lon) clamped/wrapped to valid bounds."""
     cos_lat0 = max(1e-6, math.cos(math.radians(origin_lat)))
-    lat = origin_lat + math.degrees(north_m / EARTH_RADIUS_M)
-    lon = origin_lon + math.degrees(east_m / (EARTH_RADIUS_M * cos_lat0))
-    return (round(lat, 7), round(lon, 7))
+    raw_lat = origin_lat + math.degrees(north_m / EARTH_RADIUS_M)
+    raw_lon = origin_lon + math.degrees(east_m / (EARTH_RADIUS_M * cos_lat0))
+
+    lat = max(-90.0, min(90.0, raw_lat))
+    if raw_lon < -180.0 or raw_lon > 180.0:
+        lon = ((raw_lon + 180.0) % 360.0) - 180.0
+        if lon == -180.0 and raw_lon > 0.0:
+            lon = 180.0
+    else:
+        lon = raw_lon
+
+    return (max(-90.0, min(90.0, round(lat, 7))), max(-180.0, min(180.0, round(lon, 7))))
 
 
 def polygon_to_enu(
@@ -79,6 +88,51 @@ def point_in_polygon_2d(pt: Point2D, polygon: Sequence[Point2D]) -> bool:
 
 def _cross(o: Point2D, a: Point2D, b: Point2D) -> float:
     return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+
+def _on_segment(p: Point2D, q: Point2D, r: Point2D, eps: float = 1e-9) -> bool:
+    return (
+        min(p[0], r[0]) - eps <= q[0] <= max(p[0], r[0]) + eps
+        and min(p[1], r[1]) - eps <= q[1] <= max(p[1], r[1]) + eps
+    )
+
+
+def _segments_intersect_2d(
+    a: Point2D, b: Point2D, c: Point2D, d: Point2D, eps: float = 1e-9
+) -> bool:
+    o1 = _cross(a, b, c)
+    o2 = _cross(a, b, d)
+    o3 = _cross(c, d, a)
+    o4 = _cross(c, d, b)
+
+    if ((o1 > eps and o2 < -eps) or (o1 < -eps and o2 > eps)) and (
+        (o3 > eps and o4 < -eps) or (o3 < -eps and o4 > eps)
+    ):
+        return True
+    if abs(o1) <= eps and _on_segment(a, c, b, eps):
+        return True
+    if abs(o2) <= eps and _on_segment(a, d, b, eps):
+        return True
+    if abs(o3) <= eps and _on_segment(c, a, d, eps):
+        return True
+    return abs(o4) <= eps and _on_segment(c, b, d, eps)
+
+
+def segment_intersects_polygon_2d(
+    start: Point2D,
+    end: Point2D,
+    polygon: Sequence[Point2D],
+) -> bool:
+    """Return True if 2D segment [start, end] lies inside, touches, or crosses `polygon`."""
+    n = len(polygon)
+    if n < 3:
+        return False
+    if point_in_polygon_2d(start, polygon) or point_in_polygon_2d(end, polygon):
+        return True
+    for i in range(n):
+        if _segments_intersect_2d(start, end, polygon[i], polygon[(i + 1) % n]):
+            return True
+    return False
 
 
 def _convex_hull_2d(points: Sequence[Point2D]) -> list[Point2D]:
@@ -137,8 +191,36 @@ def _miter_offset(clean: Sequence[Point2D], buffer_m: float) -> list[Point2D]:
     return out
 
 
+def _buffer_degenerate_points(points: Sequence[Point2D], buffer_m: float) -> list[Point2D]:
+    """Build a buffered rectangle (or square for a single point) around collinear/degenerate points."""
+    pts = sorted({(float(p[0]), float(p[1])) for p in points})
+    a = pts[0]
+    b = pts[-1]
+    dx = b[0] - a[0]
+    dy = b[1] - a[1]
+    length = math.hypot(dx, dy)
+    if length < 1e-9:
+        ax, ay = a
+        return [
+            (ax - buffer_m, ay - buffer_m),
+            (ax + buffer_m, ay - buffer_m),
+            (ax + buffer_m, ay + buffer_m),
+            (ax - buffer_m, ay + buffer_m),
+        ]
+    ux, uy = dx / length, dy / length
+    nx, ny = -uy, ux
+    a_ext = (a[0] - buffer_m * ux, a[1] - buffer_m * uy)
+    b_ext = (b[0] + buffer_m * ux, b[1] + buffer_m * uy)
+    return [
+        (a_ext[0] - buffer_m * nx, a_ext[1] - buffer_m * ny),
+        (b_ext[0] - buffer_m * nx, b_ext[1] - buffer_m * ny),
+        (b_ext[0] + buffer_m * nx, b_ext[1] + buffer_m * ny),
+        (a_ext[0] + buffer_m * nx, a_ext[1] + buffer_m * ny),
+    ]
+
+
 def inflate_polygon_enu(poly_enu: Sequence[Point2D], buffer_m: float) -> list[Point2D]:
-    """Offset a simple ENU polygon outward by `buffer_m` meters with convex-hull safety."""
+    """Offset a simple ENU polygon outward by `buffer_m` meters with convex-hull and collinear safety."""
     clean: list[Point2D] = []
     for pt in poly_enu:
         p = (float(pt[0]), float(pt[1]))
@@ -146,14 +228,21 @@ def inflate_polygon_enu(poly_enu: Sequence[Point2D], buffer_m: float) -> list[Po
             clean.append(p)
     if len(clean) > 1 and math.hypot(clean[0][0] - clean[-1][0], clean[0][1] - clean[-1][1]) < 1e-6:
         clean.pop()
-    if len(clean) < 3 or buffer_m <= 0.0:
-        return list(clean or poly_enu)
+    if not clean:
+        return list(poly_enu)
+    if buffer_m <= 0.0:
+        return list(clean)
+
+    hull = _convex_hull_2d(clean)
+    if len(clean) < 3 or len(hull) < 3 or abs(_signed_area(hull)) < 1e-6:
+        return _buffer_degenerate_points(clean, buffer_m)
+
+    if abs(_signed_area(clean)) < 1e-6:
+        return _miter_offset(hull, buffer_m)
 
     out = _miter_offset(clean, buffer_m)
     if not all(point_in_polygon_2d(v, out) for v in clean):
-        hull = _convex_hull_2d(clean)
-        if len(hull) >= 3:
-            return _miter_offset(hull, buffer_m)
+        return _miter_offset(hull, buffer_m)
     return out
 
 
@@ -164,6 +253,11 @@ def build_envelope_corners(
     heading_deg: float = 0.0,
 ) -> list[GeoPoint]:
     """Return the 4 WGS84 corners of a heading-aligned square centered on the drone."""
+    if not math.isfinite(half_width_m) or half_width_m <= 0.0:
+        raise ValueError("half_width_m must be a finite positive number")
+    if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(heading_deg)):
+        raise ValueError("lat, lon, and heading_deg must be finite numbers")
+
     theta = math.radians(heading_deg)
     fwd_e, fwd_n = math.sin(theta), math.cos(theta)
     right_e, right_n = math.cos(theta), -math.sin(theta)

@@ -11,7 +11,13 @@ from dynamic_envelope.models import (
     NoFlyZone,
     ObstacleTrack,
 )
-from dynamic_envelope.solver import compute_4d_cpa, evaluate_envelope, is_point_geofence_safe
+from dynamic_envelope.solver import (
+    compute_4d_cpa,
+    compute_rejoin_leg,
+    evaluate_envelope,
+    is_point_geofence_safe,
+    is_segment_geofence_safe,
+)
 
 __version__ = "0.1.0"
 
@@ -25,7 +31,9 @@ __all__ = [
     "ObstacleTrack",
     "build_envelope_corners",
     "compute_4d_cpa",
+    "compute_rejoin_leg",
     "evaluate_envelope",
     "is_point_geofence_safe",
+    "is_segment_geofence_safe",
     "pose_from_dji_osd",
 ]
