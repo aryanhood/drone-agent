@@ -137,20 +137,58 @@ class LandingPad(BaseModel):
     available: bool = True
     is_primary: bool = False
     max_wind_mps: float = Field(default=12.0, ge=0.0, le=50.0)
+    pad_type: Literal["dock", "ralp"] = "ralp"
+    occupied: bool = False
 
 
 class DiversionPlan(BaseModel):
-    """Validated Remote Alternate Landing Pad (RALP) diversion plan."""
+    """Validated alternate dock or Remote Alternate Landing Pad (RALP) diversion plan."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
     selected_pad_id: str = Field(..., min_length=1)
     selected_pad_name: str = Field(..., min_length=1)
+    pad_type: Literal["dock", "ralp"] = "ralp"
     target: GeoPoint
     distance_m: float = Field(..., ge=0.0)
     estimated_battery_pct: float = Field(..., ge=0.0, le=100.0)
     route_geofence_safe: bool = True
     reason: str = Field(..., min_length=1)
+
+
+class FleetDroneTrack(BaseModel):
+    """Active company drone participating in multi-dock fleet operations."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    drone_id: str = Field(..., min_length=1)
+    dock_id: str = Field(..., min_length=1)
+    pose: DronePose
+
+
+class FleetConflict(BaseModel):
+    """Detected separation conflict between two simultaneous company drones."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    drone_a_id: str = Field(..., min_length=1)
+    drone_b_id: str = Field(..., min_length=1)
+    horizontal_dist_m: float = Field(..., ge=0.0)
+    vertical_dist_m: float = Field(..., ge=0.0)
+    recommended_action: Literal["ALTITUDE_STRATIFY", "HOLD_YIELD"] = "ALTITUDE_STRATIFY"
+    assigned_alt_a_m: float = Field(..., ge=0.0, le=500.0)
+    assigned_alt_b_m: float = Field(..., ge=0.0, le=500.0)
+    reason: str = Field(..., min_length=1)
+
+
+class FleetDeconflictionResult(BaseModel):
+    """Fleet-wide multi-aircraft deconfliction status and vertical layer assignments."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    status: Literal["CLEAR", "DECONFLICTING"] = "CLEAR"
+    conflicts: list[FleetConflict] = Field(default_factory=list)
+    altitude_assignments: dict[str, float] = Field(default_factory=dict)
 
 
 class EnvelopeState(BaseModel):

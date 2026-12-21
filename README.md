@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/aryanhood/drone-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/aryanhood/drone-agent/actions/workflows/ci.yml)
 
-Dynamic Envelope is a velocity-scaled strategic and tactical 4D airspace deconfliction and Remote Alternate Landing Pad (RALP) diversion engine for autonomous Drone-in-a-Box BVLOS fleets. It combines 60-second ADS-B/UTM manned-traffic well-clear separation, geofence-safe static/UAV detouring, and wind- and battery-aware alternate dock diversion when a primary home dock is unavailable or congested.
+Dynamic Envelope is a velocity-scaled strategic and tactical 4D airspace deconfliction, multi-aircraft fleet deconfliction, and Dock-First / Remote Alternate Landing Pad (RALP) diversion engine for autonomous Drone-in-a-Box BVLOS fleets. It combines 60-second ADS-B/UTM manned-traffic well-clear separation, exact polygon-edge geofence-safe detouring, wind-vector and high-temperature battery-aware dock-first diversion, and SOP-050 multi-dock vertical stratification.
 
 Package name: `dynamic-envelope` (PEP 561 typed via `py.typed`, Python 3.11+).
 
@@ -10,12 +10,13 @@ Package name: `dynamic-envelope` (PEP 561 typed via `py.typed`, Python 3.11+).
 
 1. **Velocity-Scaled Strategic ADS-B / UTM Deconfliction (`STRATEGIC`)** — For manned traffic (`manned_aircraft`, `helicopter`, `adsb_aircraft`), `compute_effective_horizon` expands lookahead to `max(60.0, threat_horizon_s)` and `compute_velocity_scaled_clearance` builds a cylindrical well-clear volume (`120 m–500 m` horizontal scaled by `closing_speed_mps * 10`, `30 m` vertical). Rather than attempting an unrealistic tactical sidestep against fast manned aircraft, the solver prefers smooth `ALTITUDE_STEP_DOWN`, `DIVERT_ALTERNATE_PAD` when airspace or vertical clearance is constrained, or `HOLD_YIELD`.
 2. **Tactical Static-Structure & UAV Geofence-Safe Detouring (`TACTICAL`)** — Maintains a heading-aligned moving safety volume (`40 m × 40 m` horizontal, `±15 m` vertical) in local East-North-Up (ENU) coordinates, applies wider buffers (`15–30 m`) for static/slow structures (`crane`, `tower`, `structure`) and standard tactical radii for `uav`/`drone` tracks, and evaluates `LATERAL_DETOUR_RIGHT`, `LATERAL_DETOUR_LEFT`, `VERTICAL_CLIMB`, and `HOLD_YIELD`. Every candidate must:
-   - stay inside the site perimeter, within `[0, max_altitude_m]`, and clear of buffered No-Fly Zones along the **entire flight segment** (`is_segment_geofence_safe`, preventing narrow-NFZ tunneling);
+   - stay inside the site perimeter (verified via exact 2D polygon-edge intersection in `is_segment_geofence_safe`, preventing concave-notch clipping even between discrete sample points), within `[0, max_altitude_m]`, and clear of buffered No-Fly Zones along the **entire flight segment** (preventing narrow-NFZ tunneling);
    - preserve battery above `reserve_battery_pct`;
    - maintain post-maneuver separation and 4D CPA clearance against **all** active tracks without moving closer to an approaching threat;
    - emit concrete `target_lat`, `target_lon`, and `target_alt_m` coordinates, with `compute_rejoin_leg` verifying the return path to the next mission waypoint.
-3. **Remote Alternate Landing Pad (RALP) Diversion** — `select_alternate_landing_pad` evaluates candidate `LandingPad` docks when a primary home dock is unavailable/jammed or airspace is congested. It filters by pad availability and `max_wind_mps`, verifies full cruise-and-descent geofence/NFZ safety (`is_segment_geofence_safe`), enforces battery reserve with a nonlinear wind energy penalty, and returns a validated `DiversionPlan` (or `None` if no safe reachable pad exists).
-4. **DJI Cloud API Ingestion** — `pose_from_dji_osd` parses `thing/product/{sn}/osd` JSON payloads (both top-level and nested `{"data": {...}}`) with strict finite-number and null-safe validation.
+3. **Dock-First Alternate Landing & Environmental Battery Physics** — `select_alternate_landing_pad` evaluates candidate `LandingPad` docks (`pad_type="dock"`) and unpowered RALP pads (`pad_type="ralp"`) when a primary home dock is unavailable or `occupied=True`. It prefers the nearest healthy, unoccupied powered `"dock"` (enabling recharge and mission resumption) before falling back to an unpowered `"ralp"`, filters by `max_wind_mps`, verifies full cruise-and-descent geofence/NFZ safety, computes exact headwind/tailwind vector energy from `wind_from_deg` (or conservatively assumes full headwind if omitted), and applies desert density-altitude & thermal battery derating (`+1.2%/°C` above `35°C`, e.g. `+18%` at `50°C`).
+4. **Multi-Aircraft Fleet Deconfliction (`SOP-050`)** — `evaluate_fleet_deconfliction` evaluates simultaneous company `FleetDroneTrack` aircraft across multi-dock sites, detects horizontal/vertical separation breaches now or within a 15-second CPA lookahead, and assigns stratified vertical altitude layers strictly within `[15.0, airspace.max_altitude_m]` (or recommends `HOLD_YIELD` when site ceiling prevents full vertical separation).
+5. **DJI Cloud API Ingestion** — `pose_from_dji_osd` parses `thing/product/{sn}/osd` JSON payloads (both top-level and nested `{"data": {...}}`) with strict finite-number and null-safe validation.
 
 ## Coordinate, Velocity & Heading Conventions
 
@@ -33,12 +34,15 @@ Package name: `dynamic-envelope` (PEP 561 typed via `py.typed`, Python 3.11+).
 ```python
 from dynamic_envelope import (
     AirspaceConfig,
+    DronePose,
+    FleetDroneTrack,
     GeoPoint,
     LandingPad,
     NoFlyZone,
     ObstacleTrack,
     compute_rejoin_leg,
     evaluate_envelope,
+    evaluate_fleet_deconfliction,
     pose_from_dji_osd,
     select_alternate_landing_pad,
 )
@@ -134,7 +138,7 @@ if tactical_state.avoidance.target_lat is not None and tactical_state.avoidance.
     )
     print("Rejoin leg safe:", rejoin_ok)
 
-# 3. Remote Alternate Landing Pad (RALP) diversion when primary dock is unavailable
+# 3. Dock-First diversion with wind-vector & desert temperature battery derating
 pads = [
     LandingPad(
         pad_id="dock_home",
@@ -142,13 +146,24 @@ pads = [
         location=home,
         available=False,
         is_primary=True,
+        pad_type="dock",
     ),
     LandingPad(
         pad_id="ralp_west",
         name="West Perimeter RALP",
-        location=GeoPoint(lat=51.8832, lon=4.3500),
+        location=GeoPoint(lat=51.8832, lon=4.3515),
         available=True,
         max_wind_mps=14.0,
+        pad_type="ralp",
+    ),
+    LandingPad(
+        pad_id="dock_alt_west",
+        name="West Substation Dock 2",
+        location=GeoPoint(lat=51.8832, lon=4.3490),
+        available=True,
+        occupied=False,
+        max_wind_mps=14.0,
+        pad_type="dock",
     ),
 ]
 diversion = select_alternate_landing_pad(
@@ -156,17 +171,43 @@ diversion = select_alternate_landing_pad(
     pose=pose,
     pads=pads,
     wind_mps=6.5,
+    wind_from_deg=270.0,
+    ambient_temp_c=45.0,
     reserve_battery_pct=15.0,
 )
 if diversion is not None:
-    print("RALP diversion:", diversion.selected_pad_id, diversion.distance_m, diversion.estimated_battery_pct)
+    print(
+        "Diversion:",
+        diversion.selected_pad_id,
+        diversion.pad_type,
+        diversion.distance_m,
+        diversion.estimated_battery_pct,
+    )
+
+# 4. Multi-aircraft fleet deconfliction (SOP-050 vertical layer stratification)
+fleet_result = evaluate_fleet_deconfliction(
+    airspace=airspace,
+    active_drones=[
+        FleetDroneTrack(
+            drone_id="m4td_dock1",
+            dock_id="dock_1",
+            pose=DronePose(lat=51.8830, lon=4.3530, alt_m=45.0, vx_mps=8.0),
+        ),
+        FleetDroneTrack(
+            drone_id="m4td_dock2",
+            dock_id="dock_2",
+            pose=DronePose(lat=51.8830, lon=4.3542, alt_m=45.0, vx_mps=-8.0),
+        ),
+    ],
+)
+print("Fleet deconfliction:", fleet_result.status, fleet_result.altitude_assignments)
 ```
 
 ## Results
 
 | Check | Result |
 |---|---|
-| Unit tests (`pytest -v`) | 40 of 40 pass |
+| Unit tests (`pytest -v`) | 52 of 52 pass |
 | Throughput (`100` evaluations) | < 50 ms (>2,000 Hz; budget < 500 ms) |
 | Static checks | `ruff check` & `ruff format --check` pass (Python 3.11 / 3.12) |
 

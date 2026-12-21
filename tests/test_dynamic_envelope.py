@@ -14,6 +14,9 @@ from dynamic_envelope import (
     DiversionPlan,
     DronePose,
     EnvelopeState,
+    FleetConflict,
+    FleetDeconflictionResult,
+    FleetDroneTrack,
     GeoPoint,
     LandingPad,
     NoFlyZone,
@@ -24,6 +27,7 @@ from dynamic_envelope import (
     compute_rejoin_leg,
     compute_velocity_scaled_clearance,
     evaluate_envelope,
+    evaluate_fleet_deconfliction,
     is_point_geofence_safe,
     is_segment_geofence_safe,
     pose_from_dji_osd,
@@ -35,6 +39,7 @@ from dynamic_envelope.geometry import (
     inflate_polygon_enu,
     point_in_polygon_2d,
     segment_intersects_polygon_2d,
+    segment_within_polygon_2d,
 )
 
 
@@ -1278,3 +1283,518 @@ def test_tactical_uav_and_drone_keep_tactical_deconfliction_mode() -> None:
         assert state.avoidance.deconfliction_mode == "TACTICAL"
         assert state.avoidance.action == "LATERAL_DETOUR_RIGHT"
         assert state.avoidance.offset_east_m == 16.0
+
+
+# --- Phase 1A V2 upgrades: dock-first priority, wind/thermal physics, exact perimeter, fleet deconfliction ---
+
+
+def test_dock_first_priority_prefers_farther_powered_dock_over_closer_ralp() -> None:
+    airspace = _large_airspace()
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=40.0,
+        battery_pct=70.0,
+    )
+    pads = [
+        LandingPad(
+            pad_id="dock_home",
+            name="Dock 1 (Primary)",
+            location=_geo_at(airspace.origin, 50.0, 0.0),
+            available=False,
+            is_primary=True,
+            pad_type="dock",
+        ),
+        LandingPad(
+            pad_id="ralp_close",
+            name="Concrete RALP Pad A",
+            location=_geo_at(airspace.origin, 150.0, 0.0),
+            available=True,
+            pad_type="ralp",
+        ),
+        LandingPad(
+            pad_id="dock_west",
+            name="Dock 2 (West Substation)",
+            location=_geo_at(airspace.origin, -350.0, 0.0),
+            available=True,
+            pad_type="dock",
+        ),
+    ]
+
+    plan = select_alternate_landing_pad(
+        airspace, pose, pads, wind_mps=3.0, reserve_battery_pct=15.0
+    )
+    assert plan is not None
+    assert plan.selected_pad_id == "dock_west"
+    assert plan.pad_type == "dock"
+    assert "powered alternate dock" in plan.reason
+    assert "Primary dock unavailable" in plan.reason
+
+
+def test_dock_first_priority_skips_occupied_dock_and_picks_next_available_dock() -> None:
+    airspace = _large_airspace()
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=35.0,
+        battery_pct=75.0,
+    )
+    pads = [
+        LandingPad(
+            pad_id="dock_home",
+            name="Dock 1 (Primary)",
+            location=_geo_at(airspace.origin, 40.0, 0.0),
+            available=True,
+            occupied=True,
+            is_primary=True,
+            pad_type="dock",
+        ),
+        LandingPad(
+            pad_id="dock_busy",
+            name="Dock 2 (Occupied)",
+            location=_geo_at(airspace.origin, 200.0, 0.0),
+            available=True,
+            occupied=True,
+            pad_type="dock",
+        ),
+        LandingPad(
+            pad_id="ralp_close",
+            name="Close RALP Pad",
+            location=_geo_at(airspace.origin, 120.0, 0.0),
+            available=True,
+            pad_type="ralp",
+        ),
+        LandingPad(
+            pad_id="dock_free",
+            name="Dock 3 (North Yard)",
+            location=_geo_at(airspace.origin, 0.0, 450.0),
+            available=True,
+            occupied=False,
+            pad_type="dock",
+        ),
+    ]
+
+    plan = select_alternate_landing_pad(airspace, pose, pads, reserve_battery_pct=15.0)
+    assert plan is not None
+    assert plan.selected_pad_id == "dock_free"
+    assert plan.pad_type == "dock"
+    assert "powered alternate dock" in plan.reason
+
+
+def test_dock_first_priority_falls_back_to_ralp_when_all_docks_unavailable_or_occupied() -> None:
+    airspace = _large_airspace()
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=35.0,
+        battery_pct=70.0,
+    )
+    pads = [
+        LandingPad(
+            pad_id="dock_1",
+            name="Dock 1 (Faulted)",
+            location=_geo_at(airspace.origin, 80.0, 0.0),
+            available=False,
+            is_primary=True,
+            pad_type="dock",
+        ),
+        LandingPad(
+            pad_id="dock_2",
+            name="Dock 2 (Occupied)",
+            location=_geo_at(airspace.origin, 180.0, 0.0),
+            available=True,
+            occupied=True,
+            pad_type="dock",
+        ),
+        LandingPad(
+            pad_id="ralp_south",
+            name="South Concrete RALP",
+            location=_geo_at(airspace.origin, 0.0, -300.0),
+            available=True,
+            pad_type="ralp",
+        ),
+    ]
+
+    plan = select_alternate_landing_pad(airspace, pose, pads, reserve_battery_pct=15.0)
+    assert plan is not None
+    assert plan.selected_pad_id == "ralp_south"
+    assert plan.pad_type == "ralp"
+    assert "unpowered RALP pad" in plan.reason
+
+
+def test_wind_vector_headwind_vs_tailwind_battery_cost_and_conservative_floor() -> None:
+    airspace = _large_airspace()
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=30.0,
+        battery_pct=80.0,
+    )
+    east_pad = [
+        LandingPad(
+            pad_id="pad_east",
+            name="East 1km Pad",
+            location=_geo_at(airspace.origin, 1000.0, 0.0),
+            available=True,
+            max_wind_mps=25.0,
+        )
+    ]
+
+    calm = select_alternate_landing_pad(airspace, pose, east_pad, wind_mps=0.0)
+    default_headwind = select_alternate_landing_pad(airspace, pose, east_pad, wind_mps=10.0)
+    pure_headwind = select_alternate_landing_pad(
+        airspace, pose, east_pad, wind_mps=10.0, wind_from_deg=90.0
+    )
+    pure_tailwind = select_alternate_landing_pad(
+        airspace, pose, east_pad, wind_mps=10.0, wind_from_deg=270.0
+    )
+    strong_tailwind = select_alternate_landing_pad(
+        airspace, pose, east_pad, wind_mps=20.0, wind_from_deg=270.0
+    )
+
+    assert calm is not None and default_headwind is not None
+    assert pure_headwind is not None and pure_tailwind is not None and strong_tailwind is not None
+    assert abs(pure_headwind.estimated_battery_pct - default_headwind.estimated_battery_pct) < 0.05
+    assert pure_tailwind.estimated_battery_pct < calm.estimated_battery_pct
+    assert calm.estimated_battery_pct < pure_headwind.estimated_battery_pct
+    # Conservative 0.70 cruise floor prevents unrealistic near-zero battery consumption in strong tailwinds
+    expected_floor = round(1000.0 * 0.0045 * 0.70 + (1.0 + 0.02 * 30.0), 2)
+    assert strong_tailwind.estimated_battery_pct >= expected_floor - 0.05
+
+    # Tight battery (22% with 15% reserve -> 7% budget): East headwind pad fails, West tailwind pad succeeds
+    pose_tight = pose.model_copy(update={"battery_pct": 22.0})
+    dual_pads = [
+        LandingPad(
+            pad_id="pad_east_hw",
+            name="East Headwind Pad",
+            location=_geo_at(airspace.origin, 1000.0, 0.0),
+            available=True,
+            max_wind_mps=15.0,
+        ),
+        LandingPad(
+            pad_id="pad_west_tw",
+            name="West Tailwind Pad",
+            location=_geo_at(airspace.origin, -1000.0, 0.0),
+            available=True,
+            max_wind_mps=15.0,
+        ),
+    ]
+    downwind_plan = select_alternate_landing_pad(
+        airspace,
+        pose_tight,
+        dual_pads,
+        wind_mps=10.0,
+        reserve_battery_pct=15.0,
+        wind_from_deg=90.0,
+    )
+    assert downwind_plan is not None
+    assert downwind_plan.selected_pad_id == "pad_west_tw"
+
+
+def test_desert_high_temperature_50c_density_altitude_battery_derating() -> None:
+    airspace = _large_airspace()
+    pad = [
+        LandingPad(
+            pad_id="dock_desert",
+            name="Bhadla Solar Dock 2",
+            location=_geo_at(airspace.origin, 1000.0, 0.0),
+            available=True,
+            pad_type="dock",
+        )
+    ]
+    pose_nominal = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=30.0,
+        battery_pct=80.0,
+    )
+
+    plan_25c = select_alternate_landing_pad(
+        airspace, pose_nominal, pad, wind_mps=0.0, ambient_temp_c=25.0
+    )
+    plan_35c = select_alternate_landing_pad(
+        airspace, pose_nominal, pad, wind_mps=0.0, ambient_temp_c=35.0
+    )
+    plan_50c = select_alternate_landing_pad(
+        airspace, pose_nominal, pad, wind_mps=0.0, ambient_temp_c=50.0
+    )
+    assert plan_25c is not None and plan_35c is not None and plan_50c is not None
+    assert plan_25c.estimated_battery_pct == plan_35c.estimated_battery_pct
+    # 50C is 15C above 35C -> +18% density-altitude & thermal energy penalty
+    assert (
+        abs(plan_50c.estimated_battery_pct - round(plan_25c.estimated_battery_pct * 1.18, 2))
+        <= 0.02
+    )
+
+    # 21.5% battery (6.5% budget above 15% reserve): reachable at 25C (~6.1%), rejected at 50C (~7.2%)
+    pose_tight = pose_nominal.model_copy(update={"battery_pct": 21.5})
+    assert (
+        select_alternate_landing_pad(
+            airspace, pose_tight, pad, wind_mps=0.0, reserve_battery_pct=15.0, ambient_temp_c=25.0
+        )
+        is not None
+    )
+    assert (
+        select_alternate_landing_pad(
+            airspace, pose_tight, pad, wind_mps=0.0, reserve_battery_pct=15.0, ambient_temp_c=50.0
+        )
+        is None
+    )
+
+    with pytest.raises(ValueError, match="wind_from_deg"):
+        select_alternate_landing_pad(airspace, pose_nominal, pad, wind_from_deg=float("nan"))
+    with pytest.raises(ValueError, match="ambient_temp_c"):
+        select_alternate_landing_pad(airspace, pose_nominal, pad, ambient_temp_c=float("inf"))
+
+
+def test_exact_perimeter_edge_intersection_blocks_narrow_concave_notch_even_with_step_1() -> None:
+    origin = GeoPoint(lat=51.8830, lon=4.3540)
+    # Concave perimeter with a razor-narrow 2m-wide notch at E in [0m, 2m] extending down to N=10m
+    notch_enu = [
+        (-60.0, -60.0),
+        (60.0, -60.0),
+        (60.0, 60.0),
+        (2.0, 60.0),
+        (2.0, 10.0),
+        (0.0, 10.0),
+        (0.0, 60.0),
+        (-60.0, 60.0),
+    ]
+    perimeter = [_geo_at(origin, e, n) for e, n in notch_enu]
+    airspace = AirspaceConfig(origin=origin, perimeter=perimeter, max_altitude_m=120.0)
+
+    # With steps=10, discrete samples jump from E=-2.5m to E=+6.0m, completely missing E in [0m, 2m]
+    left_pt = _geo_at(origin, -45.0, 45.0)
+    right_pt = _geo_at(origin, 40.0, 45.0)
+
+    assert is_point_geofence_safe(airspace, left_pt.lat, left_pt.lon, 30.0) is True
+    assert is_point_geofence_safe(airspace, right_pt.lat, right_pt.lon, 30.0) is True
+    assert is_segment_geofence_safe(airspace, left_pt, right_pt, 30.0, 30.0, steps=1) is False
+    assert is_segment_geofence_safe(airspace, left_pt, right_pt, 30.0, 30.0, steps=10) is False
+
+    # Segment staying south of the notch (N=-10m) remains strictly inside perimeter
+    south_left = _geo_at(origin, -45.0, -10.0)
+    south_right = _geo_at(origin, 40.0, -10.0)
+    assert is_segment_geofence_safe(airspace, south_left, south_right, 30.0, 30.0, steps=1) is True
+
+
+def test_segment_within_polygon_2d_exact_edge_and_vertex_cases() -> None:
+    c_poly = [
+        (-50.0, -50.0),
+        (50.0, -50.0),
+        (50.0, 50.0),
+        (10.0, 50.0),
+        (10.0, 0.0),
+        (-10.0, 0.0),
+        (-10.0, 50.0),
+        (-50.0, 50.0),
+    ]
+    # Strictly inside lower bar
+    assert segment_within_polygon_2d((-30.0, -20.0), (30.0, -20.0), c_poly) is True
+    # Starts on outer boundary edge and moves inward
+    assert segment_within_polygon_2d((-50.0, 10.0), (-25.0, 10.0), c_poly) is True
+    # Cuts across notch from interior to interior
+    assert segment_within_polygon_2d((-30.0, 25.0), (30.0, 25.0), c_poly) is False
+    # Spans across notch between exact inner notch vertices (no proper crossing, exterior midpoint)
+    assert segment_within_polygon_2d((-10.0, 50.0), (10.0, 50.0), c_poly) is False
+    # Zero-length segment inside vs outside
+    assert segment_within_polygon_2d((-30.0, 20.0), (-30.0, 20.0), c_poly) is True
+    assert segment_within_polygon_2d((0.0, 20.0), (0.0, 20.0), c_poly) is False
+
+
+def test_fleet_deconfliction_clear_when_horizontally_or_vertically_separated() -> None:
+    airspace = _large_airspace()
+    assert evaluate_fleet_deconfliction(airspace, []) == FleetDeconflictionResult(
+        status="CLEAR", conflicts=[], altitude_assignments={}
+    )
+
+    drone_a = FleetDroneTrack(
+        drone_id="m4td_alpha",
+        dock_id="dock_1",
+        pose=DronePose(
+            lat=airspace.origin.lat,
+            lon=airspace.origin.lon,
+            alt_m=40.0,
+            vx_mps=5.0,
+        ),
+    )
+    single = evaluate_fleet_deconfliction(airspace, [drone_a])
+    assert single.status == "CLEAR"
+    assert single.conflicts == []
+
+    # Horizontally separated (200m apart and diverging)
+    far_pt = _geo_at(airspace.origin, 200.0, 0.0)
+    drone_b_far = FleetDroneTrack(
+        drone_id="m4td_bravo",
+        dock_id="dock_2",
+        pose=DronePose(lat=far_pt.lat, lon=far_pt.lon, alt_m=40.0, vx_mps=5.0),
+    )
+    res_far = evaluate_fleet_deconfliction(airspace, [drone_a, drone_b_far])
+    assert res_far.status == "CLEAR"
+    assert res_far.conflicts == []
+
+    # Crossing horizontally at same position, but separated vertically by 20m (> 15m threshold)
+    drone_b_high = FleetDroneTrack(
+        drone_id="m4td_bravo",
+        dock_id="dock_2",
+        pose=DronePose(
+            lat=airspace.origin.lat,
+            lon=airspace.origin.lon,
+            alt_m=60.0,
+            vx_mps=-5.0,
+        ),
+    )
+    res_vert = evaluate_fleet_deconfliction(airspace, [drone_a, drone_b_high])
+    assert res_vert.status == "CLEAR"
+    assert res_vert.conflicts == []
+
+
+def test_fleet_deconfliction_converging_cpa_within_15s_assigns_sop050_layers() -> None:
+    airspace = _large_airspace(max_altitude_m=120.0)
+    pt_b = _geo_at(airspace.origin, 100.0, 0.0)
+    # 100m apart now (> 40m), converging head-on at 20 m/s -> CPA collision in 5.0s (<= 15s)
+    drones = [
+        FleetDroneTrack(
+            drone_id="m4td_dock1",
+            dock_id="dock_1",
+            pose=DronePose(
+                lat=airspace.origin.lat,
+                lon=airspace.origin.lon,
+                alt_m=45.0,
+                vx_mps=10.0,
+            ),
+        ),
+        FleetDroneTrack(
+            drone_id="m4td_dock2",
+            dock_id="dock_2",
+            pose=DronePose(
+                lat=pt_b.lat,
+                lon=pt_b.lon,
+                alt_m=45.0,
+                vx_mps=-10.0,
+            ),
+        ),
+    ]
+
+    result = evaluate_fleet_deconfliction(
+        airspace, drones, horizontal_sep_m=40.0, vertical_sep_m=15.0
+    )
+    assert result.status == "DECONFLICTING"
+    assert len(result.conflicts) == 1
+    conflict = result.conflicts[0]
+    assert conflict.drone_a_id == "m4td_dock1"
+    assert conflict.drone_b_id == "m4td_dock2"
+    assert conflict.horizontal_dist_m <= 40.0
+    assert conflict.vertical_dist_m <= 15.0
+    assert conflict.recommended_action == "ALTITUDE_STRATIFY"
+    assert abs(conflict.assigned_alt_a_m - conflict.assigned_alt_b_m) >= 15.0
+    assert 15.0 <= conflict.assigned_alt_a_m <= airspace.max_altitude_m
+    assert 15.0 <= conflict.assigned_alt_b_m <= airspace.max_altitude_m
+    assert "SOP-050" in conflict.reason
+    assert result.altitude_assignments["m4td_dock1"] == conflict.assigned_alt_a_m
+    assert result.altitude_assignments["m4td_dock2"] == conflict.assigned_alt_b_m
+
+
+def test_fleet_deconfliction_clamps_layers_to_site_ceiling_and_floor() -> None:
+    airspace = _large_airspace(max_altitude_m=120.0)
+    pt_b = _geo_at(airspace.origin, 20.0, 0.0)
+
+    # Near ceiling (115m and 118m): upper clamped at 120m, lower stepped down to 105m
+    high_drones = [
+        FleetDroneTrack(
+            drone_id="d_a",
+            dock_id="dock_1",
+            pose=DronePose(lat=airspace.origin.lat, lon=airspace.origin.lon, alt_m=115.0),
+        ),
+        FleetDroneTrack(
+            drone_id="d_b",
+            dock_id="dock_2",
+            pose=DronePose(lat=pt_b.lat, lon=pt_b.lon, alt_m=118.0),
+        ),
+    ]
+    res_high = evaluate_fleet_deconfliction(airspace, high_drones)
+    assert res_high.status == "DECONFLICTING"
+    assert res_high.altitude_assignments["d_a"] == 105.0
+    assert res_high.altitude_assignments["d_b"] == 120.0
+    assert res_high.conflicts[0].recommended_action == "ALTITUDE_STRATIFY"
+
+    # Near ground (10m and 12m): floor enforced at 15m, upper climbed to 30m
+    low_drones = [
+        FleetDroneTrack(
+            drone_id="d_a",
+            dock_id="dock_1",
+            pose=DronePose(lat=airspace.origin.lat, lon=airspace.origin.lon, alt_m=10.0),
+        ),
+        FleetDroneTrack(
+            drone_id="d_b",
+            dock_id="dock_2",
+            pose=DronePose(lat=pt_b.lat, lon=pt_b.lon, alt_m=12.0),
+        ),
+    ]
+    res_low = evaluate_fleet_deconfliction(airspace, low_drones)
+    assert res_low.status == "DECONFLICTING"
+    assert res_low.altitude_assignments["d_a"] == 15.0
+    assert res_low.altitude_assignments["d_b"] == 30.0
+    assert res_low.conflicts[0].recommended_action == "ALTITUDE_STRATIFY"
+
+
+def test_fleet_deconfliction_three_drone_cluster_and_tight_ceiling_hold_yield() -> None:
+    airspace = _large_airspace(max_altitude_m=120.0)
+    pt_b = _geo_at(airspace.origin, 15.0, 0.0)
+    pt_c = _geo_at(airspace.origin, 0.0, 15.0)
+    three_drones = [
+        FleetDroneTrack(
+            drone_id="d_1",
+            dock_id="dock_1",
+            pose=DronePose(lat=airspace.origin.lat, lon=airspace.origin.lon, alt_m=110.0),
+        ),
+        FleetDroneTrack(
+            drone_id="d_2",
+            dock_id="dock_2",
+            pose=DronePose(lat=pt_b.lat, lon=pt_b.lon, alt_m=110.0),
+        ),
+        FleetDroneTrack(
+            drone_id="d_3",
+            dock_id="dock_3",
+            pose=DronePose(lat=pt_c.lat, lon=pt_c.lon, alt_m=110.0),
+        ),
+    ]
+    res_three = evaluate_fleet_deconfliction(airspace, three_drones)
+    assert res_three.status == "DECONFLICTING"
+    assigned = sorted(res_three.altitude_assignments.values())
+    assert assigned == [90.0, 105.0, 120.0]
+    assert all(c.recommended_action == "ALTITUDE_STRATIFY" for c in res_three.conflicts)
+
+    # Low ceiling site (max 25m -> only 10m span above 15m floor, < 15m vertical_sep_m): HOLD_YIELD
+    tight_airspace = _large_airspace(max_altitude_m=25.0)
+    res_tight = evaluate_fleet_deconfliction(tight_airspace, three_drones[:2], vertical_sep_m=15.0)
+    assert res_tight.status == "DECONFLICTING"
+    assert res_tight.conflicts[0].recommended_action == "HOLD_YIELD"
+    assert all(15.0 <= alt <= 25.0 for alt in res_tight.altitude_assignments.values())
+
+
+def test_fleet_deconfliction_validates_inputs_and_models() -> None:
+    airspace = _large_airspace()
+    d1 = FleetDroneTrack(
+        drone_id="dup_id",
+        dock_id="dock_1",
+        pose=DronePose(lat=airspace.origin.lat, lon=airspace.origin.lon, alt_m=40.0),
+    )
+    with pytest.raises(ValueError, match="unique"):
+        evaluate_fleet_deconfliction(airspace, [d1, d1])
+    with pytest.raises(ValueError, match="horizontal_sep_m"):
+        evaluate_fleet_deconfliction(airspace, [], horizontal_sep_m=0.0)
+    with pytest.raises(ValueError, match="vertical_sep_m"):
+        evaluate_fleet_deconfliction(airspace, [], vertical_sep_m=-5.0)
+    with pytest.raises(ValueError, match="lookahead_s"):
+        evaluate_fleet_deconfliction(airspace, [], lookahead_s=-1.0)
+    with pytest.raises(ValidationError):
+        FleetConflict(
+            drone_a_id="a",
+            drone_b_id="b",
+            horizontal_dist_m=float("nan"),
+            vertical_dist_m=5.0,
+            assigned_alt_a_m=40.0,
+            assigned_alt_b_m=55.0,
+            reason="invalid",
+        )

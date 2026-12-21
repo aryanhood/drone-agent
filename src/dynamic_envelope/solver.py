@@ -15,6 +15,7 @@ from dynamic_envelope.geometry import (
     point_in_polygon_2d,
     polygon_to_enu,
     segment_intersects_polygon_2d,
+    segment_within_polygon_2d,
 )
 from dynamic_envelope.models import (
     AirspaceConfig,
@@ -22,6 +23,9 @@ from dynamic_envelope.models import (
     DiversionPlan,
     DronePose,
     EnvelopeState,
+    FleetConflict,
+    FleetDeconflictionResult,
+    FleetDroneTrack,
     GeoPoint,
     LandingPad,
     ObstacleTrack,
@@ -34,6 +38,9 @@ _STRATEGIC_MAX_HORIZONTAL_CLEARANCE_M = 500.0
 _STRATEGIC_VERTICAL_CLEARANCE_M = 30.0
 _STRATEGIC_MIN_HORIZON_S = 60.0
 _STRATEGIC_MIN_STEP_DOWN_ALT_M = 15.0
+_FLEET_MIN_ALT_M = 15.0
+_THERMAL_DERATING_THRESHOLD_C = 35.0
+_THERMAL_DERATING_PER_C = 0.012
 
 
 def _normalize_category(category: str) -> str:
@@ -226,14 +233,8 @@ def is_segment_geofence_safe(
     end_enu = latlon_to_enu(e_lat, e_lon, origin_lat, origin_lon)
     perim_enu = polygon_to_enu(airspace.perimeter, origin_lat, origin_lon)
 
-    for i in range(steps + 1):
-        t = i / steps
-        pt_enu = (
-            start_enu[0] + t * (end_enu[0] - start_enu[0]),
-            start_enu[1] + t * (end_enu[1] - start_enu[1]),
-        )
-        if not point_in_polygon_2d(pt_enu, perim_enu):
-            return False
+    if not segment_within_polygon_2d(start_enu, end_enu, perim_enu):
+        return False
 
     da = end_alt_m - start_alt_m
     for nfz in airspace.no_fly_zones:
@@ -284,36 +285,88 @@ def compute_rejoin_leg(
     )
 
 
+def _compute_wind_energy_factor(
+    wind_mps: float,
+    wind_from_deg: float | None,
+    pose_lat: float,
+    pose_lon: float,
+    pad_lat: float,
+    pad_lon: float,
+) -> float:
+    """Return multiplicative cruise energy factor accounting for wind vector or conservative headwind."""
+    if wind_mps <= 0.0:
+        return 1.0
+    if wind_from_deg is None:
+        return 1.0 + 0.06 * wind_mps + 0.004 * (wind_mps**2)
+
+    de, dn = latlon_to_enu(pad_lat, pad_lon, pose_lat, pose_lon)
+    if math.hypot(de, dn) <= 1e-6:
+        return 1.0
+
+    bearing_rad = math.atan2(de, dn)
+    angle_rad = bearing_rad - math.radians(wind_from_deg)
+    headwind_mps = wind_mps * math.cos(angle_rad)
+    crosswind_mps = abs(wind_mps * math.sin(angle_rad))
+    crosswind_drag = 0.0015 * (crosswind_mps**2)
+
+    if headwind_mps >= 0.0:
+        return 1.0 + 0.06 * headwind_mps + 0.004 * (headwind_mps**2) + crosswind_drag
+
+    tailwind_mps = -headwind_mps
+    return max(0.70, 1.0 - 0.025 * tailwind_mps + crosswind_drag)
+
+
 def select_alternate_landing_pad(
     airspace: AirspaceConfig,
     pose: DronePose,
     pads: Sequence[LandingPad],
     wind_mps: float = 0.0,
     reserve_battery_pct: float = 15.0,
+    wind_from_deg: float | None = None,
+    ambient_temp_c: float = 25.0,
 ) -> DiversionPlan | None:
-    """Select the safest reachable Remote Alternate Landing Pad (RALP) given wind, NFZs, and battery."""
+    """Select the safest reachable alternate dock or RALP given wind vector, heat derating, NFZs, and battery."""
     if not math.isfinite(wind_mps) or wind_mps < 0.0:
         raise ValueError("wind_mps must be a finite number >= 0.0")
     if not math.isfinite(reserve_battery_pct) or not (0.0 <= reserve_battery_pct <= 100.0):
         raise ValueError("reserve_battery_pct must be a finite number in [0.0, 100.0]")
+    if wind_from_deg is not None and not math.isfinite(wind_from_deg):
+        raise ValueError("wind_from_deg must be a finite number when provided")
+    if not math.isfinite(ambient_temp_c):
+        raise ValueError("ambient_temp_c must be a finite number")
 
     if not pads:
         return None
 
     start_pt = GeoPoint(lat=pose.lat, lon=pose.lon)
-    primary_unavailable = any(pad.is_primary and not pad.available for pad in pads)
-    wind_factor = 1.0 + 0.06 * wind_mps + 0.004 * (wind_mps**2)
+    primary_unavailable = any(
+        pad.is_primary and (not pad.available or pad.occupied) for pad in pads
+    )
     landing_pct = 1.0 + 0.02 * pose.alt_m
+    temp_factor = 1.0 + _THERMAL_DERATING_PER_C * max(
+        0.0, ambient_temp_c - _THERMAL_DERATING_THRESHOLD_C
+    )
 
-    feasible: list[tuple[float, float, int, str, LandingPad]] = []
+    feasible: list[tuple[int, float, float, int, str, LandingPad]] = []
     for pad in pads:
-        if not pad.available:
+        if not pad.available or pad.occupied:
             continue
         if wind_mps > pad.max_wind_mps:
             continue
 
         distance_m = haversine_m(pose.lat, pose.lon, pad.location.lat, pad.location.lon)
-        estimated_battery_pct = round(distance_m * 0.0045 * wind_factor + landing_pct, 2)
+        wind_factor = _compute_wind_energy_factor(
+            wind_mps=wind_mps,
+            wind_from_deg=wind_from_deg,
+            pose_lat=pose.lat,
+            pose_lon=pose.lon,
+            pad_lat=pad.location.lat,
+            pad_lon=pad.location.lon,
+        )
+        estimated_battery_pct = round(
+            (distance_m * 0.0045 * wind_factor + landing_pct) * temp_factor,
+            2,
+        )
         if (
             estimated_battery_pct > 100.0
             or (pose.battery_pct - estimated_battery_pct) < reserve_battery_pct
@@ -342,8 +395,10 @@ def select_alternate_landing_pad(
         if not descent_safe:
             continue
 
+        pad_type_rank = 0 if pad.pad_type == "dock" else 1
         feasible.append(
             (
+                pad_type_rank,
                 distance_m,
                 estimated_battery_pct,
                 0 if not pad.is_primary else 1,
@@ -355,20 +410,29 @@ def select_alternate_landing_pad(
     if not feasible:
         return None
 
-    distance_m, estimated_battery_pct, _, _, best_pad = min(feasible)
+    _, distance_m, estimated_battery_pct, _, _, best_pad = min(feasible)
     remaining_pct = round(pose.battery_pct - estimated_battery_pct, 2)
+    if best_pad.pad_type == "dock":
+        pad_desc = "powered primary dock" if best_pad.is_primary else "powered alternate dock"
+    else:
+        pad_desc = "unpowered RALP pad"
+
     prefix = (
-        "Primary dock unavailable; diverting to nearest safe alternate pad "
+        f"Primary dock unavailable; diverting to nearest safe {pad_desc} "
         if primary_unavailable and not best_pad.is_primary
-        else "Selected nearest geofence-safe landing pad "
+        else f"Selected nearest geofence-safe {pad_desc} "
+    )
+    temp_note = (
+        f", {ambient_temp_c:.0f}C ambient" if ambient_temp_c > _THERMAL_DERATING_THRESHOLD_C else ""
     )
     reason = (
         f"{prefix}{best_pad.name} ({distance_m:.0f}m, est. {estimated_battery_pct:.1f}% battery "
-        f"at {wind_mps:.1f} m/s wind, remaining {remaining_pct:.1f}% >= {reserve_battery_pct:.1f}% reserve)"
+        f"at {wind_mps:.1f} m/s wind{temp_note}, remaining {remaining_pct:.1f}% >= {reserve_battery_pct:.1f}% reserve)"
     )
     return DiversionPlan(
         selected_pad_id=best_pad.pad_id,
         selected_pad_name=best_pad.name,
+        pad_type=best_pad.pad_type,
         target=best_pad.location,
         distance_m=distance_m,
         estimated_battery_pct=estimated_battery_pct,
@@ -577,7 +641,8 @@ def _select_strategic_avoidance(
                 battery_safe=True,
                 extra_battery_pct=diversion.estimated_battery_pct,
                 reason=(
-                    f"Strategic RALP diversion to {diversion.selected_pad_name} "
+                    f"Strategic {'powered dock' if diversion.pad_type == 'dock' else 'RALP'} "
+                    f"diversion to {diversion.selected_pad_name} "
                     f"({diversion.selected_pad_id}, {diversion.distance_m:.0f}m) clearing "
                     f"{primary_threat.label} (TTC {primary_threat.ttc_s or 0.0:.1f}s)"
                 ),
@@ -980,4 +1045,141 @@ def evaluate_envelope(
         status=status,
         tracks=evaluated,
         avoidance=avoidance,
+    )
+
+
+def evaluate_fleet_deconfliction(
+    airspace: AirspaceConfig,
+    active_drones: Sequence[FleetDroneTrack],
+    horizontal_sep_m: float = 40.0,
+    vertical_sep_m: float = 15.0,
+    lookahead_s: float = 15.0,
+) -> FleetDeconflictionResult:
+    """Detect conflicts between simultaneous company drones and assign SOP-050 vertical separation layers."""
+    if not math.isfinite(horizontal_sep_m) or horizontal_sep_m <= 0.0:
+        raise ValueError("horizontal_sep_m must be a finite number > 0")
+    if not math.isfinite(vertical_sep_m) or vertical_sep_m <= 0.0:
+        raise ValueError("vertical_sep_m must be a finite number > 0")
+    if not math.isfinite(lookahead_s) or lookahead_s < 0.0:
+        raise ValueError("lookahead_s must be a finite number >= 0.0")
+
+    drones = list(active_drones)
+    if len({d.drone_id for d in drones}) != len(drones):
+        raise ValueError("active_drones must contain unique drone_id values")
+    if len(drones) < 2:
+        return FleetDeconflictionResult(status="CLEAR", conflicts=[], altitude_assignments={})
+
+    raw_conflicts: list[tuple[int, int, bool, float, float, float]] = []
+    adjacency: dict[int, set[int]] = {}
+    for i in range(len(drones)):
+        for j in range(i + 1, len(drones)):
+            a = drones[i]
+            b = drones[j]
+            rel_e, rel_n = latlon_to_enu(b.pose.lat, b.pose.lon, a.pose.lat, a.pose.lon)
+            rel_u = b.pose.alt_m - a.pose.alt_m
+            rel_p = (rel_e, rel_n, rel_u)
+            rel_v = (
+                b.pose.vx_mps - a.pose.vx_mps,
+                b.pose.vy_mps - a.pose.vy_mps,
+                b.pose.vz_mps - a.pose.vz_mps,
+            )
+            t_cpa_3d, _ = compute_4d_cpa(rel_p, rel_v, horizon_s=lookahead_s)
+            breach_now, breach_cpa, breach_t = _check_cylindrical_well_clear(
+                rel_p, rel_v, t_cpa_3d, lookahead_s, horizontal_sep_m, vertical_sep_m
+            )
+            if breach_now or breach_cpa:
+                t_eval = 0.0 if breach_now else breach_t
+                h_dist = round(
+                    math.hypot(rel_p[0] + rel_v[0] * t_eval, rel_p[1] + rel_v[1] * t_eval), 2
+                )
+                v_dist = round(abs(rel_p[2] + rel_v[2] * t_eval), 2)
+                raw_conflicts.append((i, j, breach_now, t_eval, h_dist, v_dist))
+                adjacency.setdefault(i, set()).add(j)
+                adjacency.setdefault(j, set()).add(i)
+
+    if not raw_conflicts:
+        return FleetDeconflictionResult(status="CLEAR", conflicts=[], altitude_assignments={})
+
+    min_alt_m = min(_FLEET_MIN_ALT_M, airspace.max_altitude_m)
+    max_alt_m = airspace.max_altitude_m
+    available_span = max(0.0, max_alt_m - min_alt_m)
+
+    altitude_assignments: dict[str, float] = {}
+    visited: set[int] = set()
+    for start_idx in sorted(adjacency):
+        if start_idx in visited:
+            continue
+        component: list[int] = []
+        stack = [start_idx]
+        visited.add(start_idx)
+        while stack:
+            cur = stack.pop()
+            component.append(cur)
+            for nxt in adjacency[cur]:
+                if nxt not in visited:
+                    visited.add(nxt)
+                    stack.append(nxt)
+
+        sorted_members = sorted(
+            (drones[idx] for idx in component),
+            key=lambda d: (d.pose.alt_m, d.drone_id),
+        )
+        k = len(sorted_members)
+        required_span = (k - 1) * vertical_sep_m
+        if required_span <= available_span + 1e-9:
+            base_alt = min(
+                max(sorted_members[0].pose.alt_m, min_alt_m),
+                max_alt_m - required_span,
+            )
+            for rank, drone in enumerate(sorted_members):
+                assigned = round(
+                    min(max_alt_m, max(min_alt_m, base_alt + rank * vertical_sep_m)), 2
+                )
+                altitude_assignments[drone.drone_id] = assigned
+        else:
+            step = available_span / (k - 1) if k > 1 else 0.0
+            for rank, drone in enumerate(sorted_members):
+                assigned = round(min(max_alt_m, max(min_alt_m, min_alt_m + rank * step)), 2)
+                altitude_assignments[drone.drone_id] = assigned
+
+    conflicts: list[FleetConflict] = []
+    for i, j, breach_now, t_eval, h_dist, v_dist in raw_conflicts:
+        a = drones[i]
+        b = drones[j]
+        alt_a = altitude_assignments[a.drone_id]
+        alt_b = altitude_assignments[b.drone_id]
+        sep_ok = abs(alt_a - alt_b) >= vertical_sep_m - 1e-2
+        action: Literal["ALTITUDE_STRATIFY", "HOLD_YIELD"] = (
+            "ALTITUDE_STRATIFY" if sep_ok else "HOLD_YIELD"
+        )
+        timing_desc = "active separation breach" if breach_now else f"CPA breach in {t_eval:.1f}s"
+        if sep_ok:
+            reason = (
+                f"SOP-050 fleet conflict ({timing_desc}, horiz {h_dist:.1f}m <= {horizontal_sep_m:.1f}m, "
+                f"vert {v_dist:.1f}m <= {vertical_sep_m:.1f}m): stratify {a.drone_id} ({a.dock_id}) to "
+                f"{alt_a:.1f}m and {b.drone_id} ({b.dock_id}) to {alt_b:.1f}m AGL"
+            )
+        else:
+            reason = (
+                f"SOP-050 fleet conflict ({timing_desc}, horiz {h_dist:.1f}m <= {horizontal_sep_m:.1f}m, "
+                f"vert {v_dist:.1f}m <= {vertical_sep_m:.1f}m): site ceiling {max_alt_m:.1f}m prevents "
+                f"full {vertical_sep_m:.1f}m separation; assign {alt_a:.1f}m/{alt_b:.1f}m and hold/yield"
+            )
+        conflicts.append(
+            FleetConflict(
+                drone_a_id=a.drone_id,
+                drone_b_id=b.drone_id,
+                horizontal_dist_m=h_dist,
+                vertical_dist_m=v_dist,
+                recommended_action=action,
+                assigned_alt_a_m=alt_a,
+                assigned_alt_b_m=alt_b,
+                reason=reason,
+            )
+        )
+
+    return FleetDeconflictionResult(
+        status="DECONFLICTING",
+        conflicts=conflicts,
+        altitude_assignments=altitude_assignments,
     )

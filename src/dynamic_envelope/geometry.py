@@ -135,6 +135,85 @@ def segment_intersects_polygon_2d(
     return False
 
 
+def _segment_intersection_ts(
+    a: Point2D, b: Point2D, c: Point2D, d: Point2D, eps: float = 1e-9
+) -> tuple[bool, list[float]]:
+    """Return (is_proper_crossing, intersection_ts_along_ab) assuming [a, b] and [c, d] intersect."""
+    o1 = _cross(a, b, c)
+    o2 = _cross(a, b, d)
+    o3 = _cross(c, d, a)
+    o4 = _cross(c, d, b)
+
+    if ((o1 > eps and o2 < -eps) or (o1 < -eps and o2 > eps)) and (
+        (o3 > eps and o4 < -eps) or (o3 < -eps and o4 > eps)
+    ):
+        return True, []
+
+    dx = b[0] - a[0]
+    dy = b[1] - a[1]
+    len_sq = dx * dx + dy * dy
+    if len_sq <= 1e-12:
+        return False, [0.0]
+
+    ex = d[0] - c[0]
+    ey = d[1] - c[1]
+    denom = dx * ey - dy * ex
+    if abs(denom) > eps * max(1.0, math.hypot(dx, dy) * math.hypot(ex, ey)):
+        t = ((c[0] - a[0]) * ey - (c[1] - a[1]) * ex) / denom
+        return False, [max(0.0, min(1.0, t))]
+
+    # Collinear overlap: project edge endpoints onto [a, b]
+    tc = ((c[0] - a[0]) * dx + (c[1] - a[1]) * dy) / len_sq
+    td = ((d[0] - a[0]) * dx + (d[1] - a[1]) * dy) / len_sq
+    ts: list[float] = []
+    if -eps <= tc <= 1.0 + eps:
+        ts.append(max(0.0, min(1.0, tc)))
+    if -eps <= td <= 1.0 + eps:
+        ts.append(max(0.0, min(1.0, td)))
+    return False, ts
+
+
+def segment_within_polygon_2d(
+    start: Point2D,
+    end: Point2D,
+    polygon: Sequence[Point2D],
+) -> bool:
+    """Return True if the entire 2D segment [start, end] stays inside (or on the boundary of) `polygon`."""
+    n = len(polygon)
+    if n < 3:
+        return False
+    if not point_in_polygon_2d(start, polygon) or not point_in_polygon_2d(end, polygon):
+        return False
+    dx = end[0] - start[0]
+    dy = end[1] - start[1]
+    if dx * dx + dy * dy <= 1e-12:
+        return True
+
+    ts: list[float] = [0.0, 1.0]
+    for i in range(n):
+        edge_a = polygon[i]
+        edge_b = polygon[(i + 1) % n]
+        if not _segments_intersect_2d(start, end, edge_a, edge_b):
+            continue
+        proper, hit_ts = _segment_intersection_ts(start, end, edge_a, edge_b)
+        if proper:
+            return False
+        ts.extend(hit_ts)
+
+    ts.sort()
+    dedup: list[float] = []
+    for t in ts:
+        if not dedup or t - dedup[-1] > 1e-9:
+            dedup.append(t)
+
+    for i in range(len(dedup) - 1):
+        t_mid = 0.5 * (dedup[i] + dedup[i + 1])
+        mid_pt = (start[0] + t_mid * dx, start[1] + t_mid * dy)
+        if not point_in_polygon_2d(mid_pt, polygon):
+            return False
+    return True
+
+
 def _convex_hull_2d(points: Sequence[Point2D]) -> list[Point2D]:
     pts = sorted({(float(p[0]), float(p[1])) for p in points})
     if len(pts) <= 2:
