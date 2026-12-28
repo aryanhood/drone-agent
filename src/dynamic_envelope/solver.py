@@ -41,6 +41,8 @@ _STRATEGIC_MIN_STEP_DOWN_ALT_M = 15.0
 _FLEET_MIN_ALT_M = 15.0
 _THERMAL_DERATING_THRESHOLD_C = 35.0
 _THERMAL_DERATING_PER_C = 0.012
+_DIVERSION_MIN_CRUISE_MPS = 10.0
+_DIVERSION_DESCENT_MPS = 3.0
 
 
 def _normalize_category(category: str) -> str:
@@ -109,6 +111,50 @@ def compute_effective_horizon(
     return round(base_horizon_s, 2)
 
 
+def _cylindrical_breach_interval(
+    rel_p: tuple[float, float, float],
+    rel_v: tuple[float, float, float],
+    horizon_s: float,
+    horiz_threshold: float,
+    vert_threshold: float,
+) -> tuple[float, float] | None:
+    """Return exact (t_enter, t_exit) interval of cylindrical well-clear breach in [0, horizon_s]."""
+    px, py, pz = rel_p
+    vx, vy, vz = rel_v
+
+    # Horizontal quadratic interval: (px + vx*t)^2 + (py + vy*t)^2 <= horiz_threshold^2
+    a = vx * vx + vy * vy
+    if a <= 1e-12:
+        if math.hypot(px, py) > horiz_threshold:
+            return None
+        t_h1, t_h2 = 0.0, horizon_s
+    else:
+        bh = px * vx + py * vy
+        c = px * px + py * py - horiz_threshold * horiz_threshold
+        disc = bh * bh - a * c
+        if disc < 0.0:
+            return None
+        sqrt_disc = math.sqrt(disc)
+        t_h1 = (-bh - sqrt_disc) / a
+        t_h2 = (-bh + sqrt_disc) / a
+
+    # Vertical linear interval: |pz + vz*t| <= vert_threshold
+    if abs(vz) <= 1e-12:
+        if abs(pz) > vert_threshold:
+            return None
+        t_v1, t_v2 = 0.0, horizon_s
+    else:
+        t1 = (-vert_threshold - pz) / vz
+        t2 = (vert_threshold - pz) / vz
+        t_v1, t_v2 = (t1, t2) if t1 <= t2 else (t2, t1)
+
+    t_enter = max(0.0, t_h1, t_v1)
+    t_exit = min(horizon_s, t_h2, t_v2)
+    if t_enter > t_exit:
+        return None
+    return (t_enter, t_exit)
+
+
 def _check_cylindrical_well_clear(
     rel_p: tuple[float, float, float],
     rel_v: tuple[float, float, float],
@@ -121,30 +167,16 @@ def _check_cylindrical_well_clear(
     breaching_now = (
         math.hypot(rel_p[0], rel_p[1]) <= horiz_threshold and abs(rel_p[2]) <= vert_threshold
     )
+    if breaching_now:
+        return (True, True, 0.0)
 
-    c3_h = math.hypot(rel_p[0] + rel_v[0] * t_cpa_3d, rel_p[1] + rel_v[1] * t_cpa_3d)
-    c3_v = abs(rel_p[2] + rel_v[2] * t_cpa_3d)
-    breach_3d = t_cpa_3d <= horizon_s and c3_h <= horiz_threshold and c3_v <= vert_threshold
-
-    v2_sq = rel_v[0] ** 2 + rel_v[1] ** 2
-    if v2_sq <= 1e-6:
-        t_cpa_2d = 0.0
-    else:
-        t_cpa_2d = max(0.0, min(horizon_s, -(rel_p[0] * rel_v[0] + rel_p[1] * rel_v[1]) / v2_sq))
-    c2_h = math.hypot(rel_p[0] + rel_v[0] * t_cpa_2d, rel_p[1] + rel_v[1] * t_cpa_2d)
-    c2_v = abs(rel_p[2] + rel_v[2] * t_cpa_2d)
-    breach_2d = t_cpa_2d <= horizon_s and c2_h <= horiz_threshold and c2_v <= vert_threshold
-
-    breaching_at_cpa = breach_3d or breach_2d
-    if breach_3d and breach_2d:
-        breach_t = min(t_cpa_3d, t_cpa_2d)
-    elif breach_3d:
-        breach_t = t_cpa_3d
-    elif breach_2d:
-        breach_t = t_cpa_2d
-    else:
-        breach_t = t_cpa_3d
-    return (breaching_now, breaching_at_cpa, round(breach_t, 2))
+    interval = _cylindrical_breach_interval(
+        rel_p, rel_v, horizon_s, horiz_threshold, vert_threshold
+    )
+    if interval is None:
+        return (False, False, round(t_cpa_3d, 2))
+    t_enter, _ = interval
+    return (False, True, round(t_enter, 2))
 
 
 def _extract_latlon(point: GeoPoint | tuple[float, float]) -> tuple[float, float]:
@@ -515,6 +547,162 @@ def _build_track_kinematics(
     return kinematics
 
 
+def _is_diversion_leg_traffic_safe(
+    pose: DronePose,
+    pad: LandingPad,
+    track_kinematics: Sequence[
+        tuple[
+            ObstacleTrack,
+            float,
+            float,
+            float,
+            tuple[float, float, float],
+            float,
+            float,
+            float,
+            float,
+            float,
+            float,
+            bool,
+        ]
+    ],
+) -> bool:
+    """Return True if the cruise and descent diversion leg to pad clears active traffic tracks."""
+    pad_e, pad_n = latlon_to_enu(pad.location.lat, pad.location.lon, pose.lat, pose.lon)
+    dist_h = math.hypot(pad_e, pad_n)
+    v_cruise = max(_DIVERSION_MIN_CRUISE_MPS, math.hypot(pose.vx_mps, pose.vy_mps))
+    t_leg = dist_h / v_cruise if dist_h > 1e-3 else 0.0
+    dvx = (v_cruise * pad_e / dist_h) if dist_h > 1e-3 else 0.0
+    dvy = (v_cruise * pad_n / dist_h) if dist_h > 1e-3 else 0.0
+    t_desc = (pose.alt_m / _DIVERSION_DESCENT_MPS) if pose.alt_m > 0.0 else 0.0
+
+    for (
+        obs,
+        obs_e,
+        obs_n,
+        obs_u,
+        _rel_v,
+        _orig_dist,
+        _orig_t_cpa,
+        _orig_d_cpa,
+        obs_cpa_horizon,
+        req_horiz,
+        req_vert,
+        _cylindrical,
+    ) in track_kinematics:
+        divert_horiz = (
+            min(req_horiz, _STRATEGIC_MIN_HORIZONTAL_CLEARANCE_M + obs.radius_m)
+            if _is_strategic_category(obs.category)
+            else req_horiz
+        )
+        obs_speed = math.sqrt(obs.vx_mps**2 + obs.vy_mps**2 + obs.vz_mps**2)
+        max_track_t = (
+            (t_leg + t_desc)
+            if obs_speed <= 0.5
+            else max(obs_cpa_horizon, min(t_leg + t_desc, 60.0))
+        )
+
+        cruise_horizon = min(t_leg, max_track_t)
+        if cruise_horizon > 0.0:
+            cruise_rel_p = (obs_e, obs_n, obs_u)
+            cruise_rel_v = (obs.vx_mps - dvx, obs.vy_mps - dvy, obs.vz_mps)
+            if (
+                _cylindrical_breach_interval(
+                    cruise_rel_p, cruise_rel_v, cruise_horizon, divert_horiz, req_vert
+                )
+                is not None
+            ):
+                return False
+
+        desc_horizon = min(t_desc, max(0.0, max_track_t - t_leg))
+        if desc_horizon > 0.0 or (t_leg == 0.0 and t_desc == 0.0):
+            desc_rel_p = (
+                obs_e + obs.vx_mps * t_leg - pad_e,
+                obs_n + obs.vy_mps * t_leg - pad_n,
+                obs_u + obs.vz_mps * t_leg,
+            )
+            desc_rel_v = (obs.vx_mps, obs.vy_mps, obs.vz_mps + _DIVERSION_DESCENT_MPS)
+            if (
+                _cylindrical_breach_interval(
+                    desc_rel_p, desc_rel_v, desc_horizon, divert_horiz, req_vert
+                )
+                is not None
+            ):
+                return False
+
+    return True
+
+
+def _select_traffic_safe_diversion(
+    airspace: AirspaceConfig,
+    pose: DronePose,
+    primary_threat: ObstacleTrack,
+    track_kinematics: Sequence[
+        tuple[
+            ObstacleTrack,
+            float,
+            float,
+            float,
+            tuple[float, float, float],
+            float,
+            float,
+            float,
+            float,
+            float,
+            float,
+            bool,
+        ]
+    ],
+    landing_pads: Sequence[LandingPad],
+    wind_mps: float,
+    reserve_pct: float,
+    mode: Literal["STRATEGIC", "TACTICAL"],
+    wind_from_deg: float | None = None,
+    ambient_temp_c: float | None = None,
+) -> AvoidanceDecision | None:
+    """Filter candidate pads against active traffic along the diversion leg and pick the safest."""
+    if not landing_pads:
+        return None
+    safe_pads = [
+        pad for pad in landing_pads if _is_diversion_leg_traffic_safe(pose, pad, track_kinematics)
+    ]
+    if not safe_pads:
+        return None
+    diversion = select_alternate_landing_pad(
+        airspace=airspace,
+        pose=pose,
+        pads=safe_pads,
+        wind_mps=wind_mps,
+        reserve_battery_pct=reserve_pct,
+        wind_from_deg=wind_from_deg,
+        ambient_temp_c=25.0 if ambient_temp_c is None else ambient_temp_c,
+    )
+    if diversion is None:
+        return None
+    pad_e, pad_n = latlon_to_enu(diversion.target.lat, diversion.target.lon, pose.lat, pose.lon)
+    mode_label = "Strategic" if mode == "STRATEGIC" else "Tactical"
+    return AvoidanceDecision(
+        action="DIVERT_ALTERNATE_PAD",
+        deconfliction_mode=mode,
+        triggered_by_track_id=primary_threat.track_id,
+        offset_east_m=round(pad_e, 2),
+        offset_north_m=round(pad_n, 2),
+        offset_alt_m=round(-pose.alt_m, 2),
+        target_lat=diversion.target.lat,
+        target_lon=diversion.target.lon,
+        target_alt_m=0.0,
+        geofence_safe=diversion.route_geofence_safe,
+        battery_safe=True,
+        extra_battery_pct=diversion.estimated_battery_pct,
+        reason=(
+            f"{mode_label} {'powered dock' if diversion.pad_type == 'dock' else 'RALP'} "
+            f"diversion to {diversion.selected_pad_name} "
+            f"({diversion.selected_pad_id}, {diversion.distance_m:.0f}m) clearing "
+            f"{primary_threat.label} (TTC {primary_threat.ttc_s or 0.0:.1f}s)"
+        ),
+    )
+
+
 def _select_strategic_avoidance(
     airspace: AirspaceConfig,
     pose: DronePose,
@@ -537,6 +725,8 @@ def _select_strategic_avoidance(
     ],
     landing_pads: Sequence[LandingPad] = (),
     wind_mps: float = 0.0,
+    wind_from_deg: float | None = None,
+    ambient_temp_c: float | None = None,
 ) -> AvoidanceDecision:
     """Strategic deconfliction for manned/ADS-B traffic: smooth step-down, RALP diversion, or hold."""
     reserve_pct = airspace.reserve_battery_pct
@@ -615,38 +805,20 @@ def _select_strategic_avoidance(
                 )
 
     # 2. Divert to Remote Alternate Landing Pad (RALP) when airspace/vertical clearance is constrained
-    if landing_pads:
-        diversion = select_alternate_landing_pad(
-            airspace=airspace,
-            pose=pose,
-            pads=landing_pads,
-            wind_mps=wind_mps,
-            reserve_battery_pct=reserve_pct,
-        )
-        if diversion is not None:
-            pad_e, pad_n = latlon_to_enu(
-                diversion.target.lat, diversion.target.lon, pose.lat, pose.lon
-            )
-            return AvoidanceDecision(
-                action="DIVERT_ALTERNATE_PAD",
-                deconfliction_mode="STRATEGIC",
-                triggered_by_track_id=primary_threat.track_id,
-                offset_east_m=round(pad_e, 2),
-                offset_north_m=round(pad_n, 2),
-                offset_alt_m=round(-pose.alt_m, 2),
-                target_lat=diversion.target.lat,
-                target_lon=diversion.target.lon,
-                target_alt_m=0.0,
-                geofence_safe=diversion.route_geofence_safe,
-                battery_safe=True,
-                extra_battery_pct=diversion.estimated_battery_pct,
-                reason=(
-                    f"Strategic {'powered dock' if diversion.pad_type == 'dock' else 'RALP'} "
-                    f"diversion to {diversion.selected_pad_name} "
-                    f"({diversion.selected_pad_id}, {diversion.distance_m:.0f}m) clearing "
-                    f"{primary_threat.label} (TTC {primary_threat.ttc_s or 0.0:.1f}s)"
-                ),
-            )
+    diversion_decision = _select_traffic_safe_diversion(
+        airspace=airspace,
+        pose=pose,
+        primary_threat=primary_threat,
+        track_kinematics=track_kinematics,
+        landing_pads=landing_pads,
+        wind_mps=wind_mps,
+        reserve_pct=reserve_pct,
+        mode="STRATEGIC",
+        wind_from_deg=wind_from_deg,
+        ambient_temp_c=ambient_temp_c,
+    )
+    if diversion_decision is not None:
+        return diversion_decision
 
     # 3. Strategic hover yield giving way to manned aircraft
     battery_ok = (pose.battery_pct - 0.15) >= reserve_pct
@@ -683,6 +855,8 @@ def _select_constrained_avoidance(
     threat_horizon_s: float = 10.0,
     landing_pads: Sequence[LandingPad] = (),
     wind_mps: float = 0.0,
+    wind_from_deg: float | None = None,
+    ambient_temp_c: float | None = None,
 ) -> AvoidanceDecision:
     tracks_to_check = list(all_tracks) if all_tracks else [primary_threat]
     if all(t.track_id != primary_threat.track_id for t in tracks_to_check):
@@ -703,6 +877,8 @@ def _select_constrained_avoidance(
             track_kinematics=track_kinematics,
             landing_pads=landing_pads,
             wind_mps=wind_mps,
+            wind_from_deg=wind_from_deg,
+            ambient_temp_c=ambient_temp_c,
         )
 
     theta = math.radians(pose.heading_deg)
@@ -831,6 +1007,21 @@ def _select_constrained_avoidance(
                 reason=f"{label_reason} (TTC {primary_threat.ttc_s or 0.0:.1f}s)",
             )
 
+    diversion_decision = _select_traffic_safe_diversion(
+        airspace=airspace,
+        pose=pose,
+        primary_threat=primary_threat,
+        track_kinematics=track_kinematics,
+        landing_pads=landing_pads,
+        wind_mps=wind_mps,
+        reserve_pct=reserve_pct,
+        mode="TACTICAL",
+        wind_from_deg=wind_from_deg,
+        ambient_temp_c=ambient_temp_c,
+    )
+    if diversion_decision is not None:
+        return diversion_decision
+
     battery_ok = (pose.battery_pct - 0.15) >= reserve_pct
     hold_geofence_ok = is_point_geofence_safe(airspace, pose.lat, pose.lon, pose.alt_m)
     hold_reason = (
@@ -865,6 +1056,8 @@ def evaluate_envelope(
     threat_horizon_s: float = 10.0,
     landing_pads: Sequence[LandingPad] = (),
     wind_mps: float = 0.0,
+    wind_from_deg: float | None = None,
+    ambient_temp_c: float | None = None,
 ) -> EnvelopeState:
     """Evaluate ego-centric moving safety square, 4D CPA/TTC, and strategic/tactical avoidance."""
     if not math.isfinite(half_width_m) or half_width_m <= 0.0:
@@ -877,6 +1070,10 @@ def evaluate_envelope(
         raise ValueError("threat_horizon_s must be a finite number > 0")
     if not math.isfinite(wind_mps) or wind_mps < 0.0:
         raise ValueError("wind_mps must be a finite number >= 0.0")
+    if wind_from_deg is not None and not math.isfinite(wind_from_deg):
+        raise ValueError("wind_from_deg must be a finite number when provided")
+    if ambient_temp_c is not None and not math.isfinite(ambient_temp_c):
+        raise ValueError("ambient_temp_c must be a finite number when provided")
 
     corners = build_envelope_corners(
         pose.lat, pose.lon, half_width_m=half_width_m, heading_deg=pose.heading_deg
@@ -1019,6 +1216,8 @@ def evaluate_envelope(
             threat_horizon_s=threat_horizon_s,
             landing_pads=landing_pads,
             wind_mps=wind_mps,
+            wind_from_deg=wind_from_deg,
+            ambient_temp_c=ambient_temp_c,
         )
         status: Literal["CLEAR", "TRACKING", "AVOIDING"] = "AVOIDING"
     elif any(t.inside_envelope or t.threat_level in {"WARNING", "MONITOR"} for t in evaluated):
@@ -1046,6 +1245,103 @@ def evaluate_envelope(
         tracks=evaluated,
         avoidance=avoidance,
     )
+
+
+def _is_fleet_layer_safe(
+    airspace: AirspaceConfig,
+    drone: FleetDroneTrack,
+    cand_alt: float,
+    other_drones: Sequence[tuple[FleetDroneTrack, float]],
+    horizontal_sep_m: float,
+    vertical_sep_m: float,
+    lookahead_s: float,
+) -> bool:
+    """Validate a candidate vertical layer against NFZs and non-component fleet traffic."""
+    pt = GeoPoint(lat=drone.pose.lat, lon=drone.pose.lon)
+    if not is_segment_geofence_safe(
+        airspace=airspace,
+        start=pt,
+        end=pt,
+        start_alt_m=drone.pose.alt_m,
+        end_alt_m=cand_alt,
+    ):
+        return False
+
+    lo_trans = min(drone.pose.alt_m, cand_alt)
+    hi_trans = max(drone.pose.alt_m, cand_alt)
+
+    for other, other_alt in other_drones:
+        rel_e, rel_n = latlon_to_enu(other.pose.lat, other.pose.lon, drone.pose.lat, drone.pose.lon)
+        rel_vx = other.pose.vx_mps - drone.pose.vx_mps
+        rel_vy = other.pose.vy_mps - drone.pose.vy_mps
+        horiz_interval = _cylindrical_breach_interval(
+            (rel_e, rel_n, 0.0),
+            (rel_vx, rel_vy, 0.0),
+            lookahead_s,
+            horizontal_sep_m,
+            1.0,
+        )
+        if horiz_interval is None:
+            continue
+
+        if (
+            _cylindrical_breach_interval(
+                (rel_e, rel_n, other_alt - cand_alt),
+                (rel_vx, rel_vy, other.pose.vz_mps),
+                lookahead_s,
+                horizontal_sep_m,
+                vertical_sep_m,
+            )
+            is not None
+        ):
+            return False
+
+        if abs(cand_alt - drone.pose.alt_m) > 1e-6:
+            t_h1, t_h2 = horiz_interval
+            other_z1 = other_alt + other.pose.vz_mps * t_h1
+            other_z2 = other_alt + other.pose.vz_mps * t_h2
+            other_lo = min(other_z1, other_z2) - vertical_sep_m
+            other_hi = max(other_z1, other_z2) + vertical_sep_m
+            if lo_trans <= other_hi and hi_trans >= other_lo:
+                return False
+
+    return True
+
+
+def _match_component_layers(
+    members: Sequence[FleetDroneTrack],
+    layers: Sequence[float],
+    feasible: Sequence[Sequence[bool]],
+) -> list[float] | None:
+    """Find minimum-displacement feasible 1-to-1 assignment of members to altitude layers."""
+    k = len(members)
+    if all(feasible[idx][idx] for idx in range(k)):
+        return [layers[idx] for idx in range(k)]
+    if k > 8:
+        return None
+
+    best_cost = math.inf
+    best_assign: list[float] | None = None
+    used = [False] * k
+    current = [0.0] * k
+
+    def _dfs(m_idx: int, acc_cost: float) -> None:
+        nonlocal best_cost, best_assign
+        if acc_cost >= best_cost:
+            return
+        if m_idx == k:
+            best_cost = acc_cost
+            best_assign = list(current)
+            return
+        for l_idx in range(k):
+            if not used[l_idx] and feasible[m_idx][l_idx]:
+                used[l_idx] = True
+                current[m_idx] = layers[l_idx]
+                _dfs(m_idx + 1, acc_cost + abs(layers[l_idx] - members[m_idx].pose.alt_m))
+                used[l_idx] = False
+
+    _dfs(0, 0.0)
+    return best_assign
 
 
 def evaluate_fleet_deconfliction(
@@ -1083,17 +1379,20 @@ def evaluate_fleet_deconfliction(
                 b.pose.vy_mps - a.pose.vy_mps,
                 b.pose.vz_mps - a.pose.vz_mps,
             )
-            t_cpa_3d, _ = compute_4d_cpa(rel_p, rel_v, horizon_s=lookahead_s)
-            breach_now, breach_cpa, breach_t = _check_cylindrical_well_clear(
-                rel_p, rel_v, t_cpa_3d, lookahead_s, horizontal_sep_m, vertical_sep_m
+            breach_now = (
+                math.hypot(rel_p[0], rel_p[1]) <= horizontal_sep_m
+                and abs(rel_p[2]) <= vertical_sep_m
             )
-            if breach_now or breach_cpa:
-                t_eval = 0.0 if breach_now else breach_t
+            interval = _cylindrical_breach_interval(
+                rel_p, rel_v, lookahead_s, horizontal_sep_m, vertical_sep_m
+            )
+            if breach_now or interval is not None:
+                t_eval = 0.0 if breach_now else interval[0]  # type: ignore[index]
                 h_dist = round(
                     math.hypot(rel_p[0] + rel_v[0] * t_eval, rel_p[1] + rel_v[1] * t_eval), 2
                 )
                 v_dist = round(abs(rel_p[2] + rel_v[2] * t_eval), 2)
-                raw_conflicts.append((i, j, breach_now, t_eval, h_dist, v_dist))
+                raw_conflicts.append((i, j, breach_now, round(t_eval, 2), h_dist, v_dist))
                 adjacency.setdefault(i, set()).add(j)
                 adjacency.setdefault(j, set()).add(i)
 
@@ -1105,6 +1404,8 @@ def evaluate_fleet_deconfliction(
     available_span = max(0.0, max_alt_m - min_alt_m)
 
     altitude_assignments: dict[str, float] = {}
+    component_safe: dict[str, bool] = {}
+    component_constraint_reason: dict[str, str] = {}
     visited: set[int] = set()
     for start_idx in sorted(adjacency):
         if start_idx in visited:
@@ -1120,27 +1421,103 @@ def evaluate_fleet_deconfliction(
                     visited.add(nxt)
                     stack.append(nxt)
 
+        component_set = set(component)
         sorted_members = sorted(
             (drones[idx] for idx in component),
             key=lambda d: (d.pose.alt_m, d.drone_id),
         )
+        other_drones = [
+            (drones[idx], altitude_assignments.get(drones[idx].drone_id, drones[idx].pose.alt_m))
+            for idx in range(len(drones))
+            if idx not in component_set
+        ]
         k = len(sorted_members)
         required_span = (k - 1) * vertical_sep_m
+
+        assigned_layers: list[float] | None = None
         if required_span <= available_span + 1e-9:
-            base_alt = min(
-                max(sorted_members[0].pose.alt_m, min_alt_m),
-                max_alt_m - required_span,
+            max_base = max_alt_m - required_span
+            preferred_base = min(max(sorted_members[0].pose.alt_m, min_alt_m), max_base)
+            raw_bases: list[float] = [preferred_base]
+            for member in sorted_members:
+                for rank in range(k):
+                    raw_bases.append(member.pose.alt_m - rank * vertical_sep_m)
+            for mult in (-2, -1, 1, 2):
+                raw_bases.append(preferred_base + mult * vertical_sep_m)
+            raw_bases.extend([min_alt_m, max_base])
+            grid_alt = min_alt_m
+            while grid_alt <= max_base + 1e-9:
+                raw_bases.append(grid_alt)
+                grid_alt += 5.0
+
+            seen_bases: set[float] = set()
+            valid_bases: list[float] = []
+            for base in raw_bases:
+                clamped = round(min(max_base, max(min_alt_m, base)), 2)
+                if clamped not in seen_bases:
+                    seen_bases.add(clamped)
+                    valid_bases.append(clamped)
+
+            pref_rounded = round(preferred_base, 2)
+            other_bases = sorted(
+                (b for b in valid_bases if b != pref_rounded),
+                key=lambda b: (
+                    sum(
+                        abs(round(b + r * vertical_sep_m, 2) - m.pose.alt_m)
+                        for r, m in enumerate(sorted_members)
+                    ),
+                    abs(b - pref_rounded),
+                ),
             )
-            for rank, drone in enumerate(sorted_members):
-                assigned = round(
-                    min(max_alt_m, max(min_alt_m, base_alt + rank * vertical_sep_m)), 2
-                )
-                altitude_assignments[drone.drone_id] = assigned
+            ordered_bases = [pref_rounded, *other_bases]
+
+            for base_alt in ordered_bases:
+                layers = [
+                    round(min(max_alt_m, max(min_alt_m, base_alt + r * vertical_sep_m)), 2)
+                    for r in range(k)
+                ]
+                feasible = [
+                    [
+                        _is_fleet_layer_safe(
+                            airspace=airspace,
+                            drone=member,
+                            cand_alt=layer,
+                            other_drones=other_drones,
+                            horizontal_sep_m=horizontal_sep_m,
+                            vertical_sep_m=vertical_sep_m,
+                            lookahead_s=lookahead_s,
+                        )
+                        for layer in layers
+                    ]
+                    for member in sorted_members
+                ]
+                matched = _match_component_layers(sorted_members, layers, feasible)
+                if matched is not None:
+                    assigned_layers = matched
+                    break
+
+        if assigned_layers is not None:
+            for member, alt in zip(sorted_members, assigned_layers, strict=True):
+                altitude_assignments[member.drone_id] = alt
+                component_safe[member.drone_id] = True
         else:
-            step = available_span / (k - 1) if k > 1 else 0.0
-            for rank, drone in enumerate(sorted_members):
-                assigned = round(min(max_alt_m, max(min_alt_m, min_alt_m + rank * step)), 2)
-                altitude_assignments[drone.drone_id] = assigned
+            if required_span > available_span + 1e-9:
+                step = available_span / (k - 1) if k > 1 else 0.0
+                for rank, drone in enumerate(sorted_members):
+                    assigned = round(min(max_alt_m, max(min_alt_m, min_alt_m + rank * step)), 2)
+                    altitude_assignments[drone.drone_id] = assigned
+                    component_safe[drone.drone_id] = False
+                    component_constraint_reason[drone.drone_id] = (
+                        f"site ceiling {max_alt_m:.1f}m prevents full {vertical_sep_m:.1f}m separation"
+                    )
+            else:
+                for drone in sorted_members:
+                    assigned = round(min(max_alt_m, max(min_alt_m, drone.pose.alt_m)), 2)
+                    altitude_assignments[drone.drone_id] = assigned
+                    component_safe[drone.drone_id] = False
+                    component_constraint_reason[drone.drone_id] = (
+                        "no NFZ- and fleet-traffic-safe vertical separation layer exists"
+                    )
 
     conflicts: list[FleetConflict] = []
     for i, j, breach_now, t_eval, h_dist, v_dist in raw_conflicts:
@@ -1148,7 +1525,10 @@ def evaluate_fleet_deconfliction(
         b = drones[j]
         alt_a = altitude_assignments[a.drone_id]
         alt_b = altitude_assignments[b.drone_id]
-        sep_ok = abs(alt_a - alt_b) >= vertical_sep_m - 1e-2
+        layers_safe = component_safe.get(a.drone_id, False) and component_safe.get(
+            b.drone_id, False
+        )
+        sep_ok = layers_safe and abs(alt_a - alt_b) >= vertical_sep_m - 1e-2
         action: Literal["ALTITUDE_STRATIFY", "HOLD_YIELD"] = (
             "ALTITUDE_STRATIFY" if sep_ok else "HOLD_YIELD"
         )
@@ -1160,10 +1540,14 @@ def evaluate_fleet_deconfliction(
                 f"{alt_a:.1f}m and {b.drone_id} ({b.dock_id}) to {alt_b:.1f}m AGL"
             )
         else:
+            constraint_desc = component_constraint_reason.get(
+                a.drone_id,
+                f"site ceiling {max_alt_m:.1f}m prevents full {vertical_sep_m:.1f}m separation",
+            )
             reason = (
                 f"SOP-050 fleet conflict ({timing_desc}, horiz {h_dist:.1f}m <= {horizontal_sep_m:.1f}m, "
-                f"vert {v_dist:.1f}m <= {vertical_sep_m:.1f}m): site ceiling {max_alt_m:.1f}m prevents "
-                f"full {vertical_sep_m:.1f}m separation; assign {alt_a:.1f}m/{alt_b:.1f}m and hold/yield"
+                f"vert {v_dist:.1f}m <= {vertical_sep_m:.1f}m): {constraint_desc}; "
+                f"assign {alt_a:.1f}m/{alt_b:.1f}m and hold/yield"
             )
         conflicts.append(
             FleetConflict(
