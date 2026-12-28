@@ -37,6 +37,8 @@ def pose_from_dji_osd(payload: dict[str, Any]) -> DronePose:
     """Parse DJI Cloud API `thing/product/{sn}/osd` JSON payload into a DronePose.
 
     Accepts either top-level OSD fields or the nested MQTT envelope ``{"data": {...}}``.
+    Prefers ``elevation`` (relative takeoff height AGL) over ``height`` (WGS84 ellipsoid height),
+    falling back to ``height`` only when ``elevation`` is missing or ``None``.
     """
     if not isinstance(payload, dict):
         raise ValueError("OSD payload must be a JSON object")
@@ -52,10 +54,10 @@ def pose_from_dji_osd(payload: dict[str, Any]) -> DronePose:
     lat = _parse_required_finite_float(data, "latitude")
     lon = _parse_required_finite_float(data, "longitude")
 
-    if data.get("height") is not None:
-        raw_alt = _parse_optional_finite_float(data, "height", 0.0)
-    else:
+    if data.get("elevation") is not None:
         raw_alt = _parse_optional_finite_float(data, "elevation", 0.0)
+    else:
+        raw_alt = _parse_optional_finite_float(data, "height", 0.0)
     alt_m = max(0.0, raw_alt)
 
     heading_deg = _parse_optional_finite_float(data, "attitude_head", 0.0) % 360.0

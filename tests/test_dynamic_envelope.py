@@ -892,8 +892,9 @@ def test_strategic_manned_aircraft_60s_lookahead_triggers_altitude_step_down() -
 
     state = evaluate_envelope(airspace, pose, [heli], threat_horizon_s=10.0)
     assert state.status == "AVOIDING"
+    # CPA is at 30.0s (1500m / 50 m/s), while cylindrical well-clear entry (505m radius) is at 19.9s
     assert state.tracks[0].t_cpa_s is not None and abs(state.tracks[0].t_cpa_s - 30.0) < 0.5
-    assert state.tracks[0].ttc_s is not None and abs(state.tracks[0].ttc_s - 30.0) < 0.5
+    assert state.tracks[0].ttc_s is not None and abs(state.tracks[0].ttc_s - 19.9) < 0.5
     assert state.avoidance.deconfliction_mode == "STRATEGIC"
     assert state.avoidance.action == "ALTITUDE_STEP_DOWN"
     assert state.avoidance.offset_alt_m < 0.0
@@ -1798,3 +1799,486 @@ def test_fleet_deconfliction_validates_inputs_and_models() -> None:
             assigned_alt_b_m=55.0,
             reason="invalid",
         )
+
+
+# --- Hardening: Exact 4D cylindrical well-clear, env forwarding, diversion traffic, DJI OSD, fleet safety ---
+
+
+def test_cylindrical_well_clear_exact_vertical_entry_inside_horizontal_cylinder() -> None:
+    from dynamic_envelope.solver import _check_cylindrical_well_clear
+
+    # Descending aircraft: rel_p=(200, 0, 60), rel_v=(-20, 0, -2)
+    # Horizontal cylinder (R=200m) occupied for t in [0, 20]; vertical band (|z|<=30m) for t in [15, 45].
+    # Both t_cpa_2d=10.0s (z=40m) and t_cpa_3d=10.20s (z=39.6m) miss the breach, while exact interval is [15, 20].
+    rel_p = (200.0, 0.0, 60.0)
+    rel_v = (-20.0, 0.0, -2.0)
+    t_cpa_3d, _ = compute_4d_cpa(rel_p, rel_v, horizon_s=60.0)
+    breach_now, breach_in_horizon, t_enter = _check_cylindrical_well_clear(
+        rel_p=rel_p,
+        rel_v=rel_v,
+        t_cpa_3d=t_cpa_3d,
+        horizon_s=60.0,
+        horiz_threshold=200.0,
+        vert_threshold=30.0,
+    )
+    assert breach_now is False
+    assert breach_in_horizon is True
+    assert abs(t_enter - 15.0) < 0.05
+
+    # End-to-end check through evaluate_envelope with a descending helicopter
+    airspace = _large_airspace(max_altitude_m=150.0)
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=40.0,
+        heading_deg=0.0,
+        battery_pct=85.0,
+    )
+    heli_pt = _geo_at(airspace.origin, 200.0, 0.0)
+    heli = ObstacleTrack(
+        track_id="trk_desc_heli",
+        label="Descending Helicopter",
+        category="helicopter",
+        sensor_sources=["adsb"],
+        lat=heli_pt.lat,
+        lon=heli_pt.lon,
+        alt_m=100.0,
+        vx_mps=-20.0,
+        vy_mps=0.0,
+        vz_mps=-2.0,
+        radius_m=5.0,
+    )
+    state = evaluate_envelope(airspace, pose, [heli])
+    assert state.status == "AVOIDING"
+    # vert_threshold = 30 + 5 = 35m -> vertical entry at (60 - 35) / 2 = 12.5s (while horizontally inside cylinder)
+    assert state.tracks[0].ttc_s is not None
+    assert abs(state.tracks[0].ttc_s - 12.5) < 0.2
+    assert state.tracks[0].t_cpa_s is not None and state.tracks[0].t_cpa_s < state.tracks[0].ttc_s
+
+
+def test_cylindrical_well_clear_stationary_parallel_and_edge_cases() -> None:
+    from dynamic_envelope.solver import _check_cylindrical_well_clear
+
+    # Stationary inside cylinder -> immediate breach at t=0
+    assert _check_cylindrical_well_clear(
+        (10.0, 0.0, 5.0), (0.0, 0.0, 0.0), 0.0, 30.0, 50.0, 15.0
+    ) == (
+        True,
+        True,
+        0.0,
+    )
+    # Stationary outside horizontally
+    b_now, b_pred, _ = _check_cylindrical_well_clear(
+        (80.0, 0.0, 5.0), (0.0, 0.0, 0.0), 0.0, 30.0, 50.0, 15.0
+    )
+    assert b_now is False and b_pred is False
+    # Parallel horizontal pass outside radius
+    b_now, b_pred, _ = _check_cylindrical_well_clear(
+        (250.0, 100.0, 0.0), (0.0, -20.0, 0.0), 5.0, 30.0, 200.0, 30.0
+    )
+    assert b_now is False and b_pred is False
+    # Parallel vertical pass outside vertical band
+    b_now, b_pred, _ = _check_cylindrical_well_clear(
+        (0.0, 100.0, 50.0), (0.0, -20.0, 0.0), 5.0, 30.0, 200.0, 30.0
+    )
+    assert b_now is False and b_pred is False
+    # Pure vertical descent inside stationary horizontal cylinder -> enters at t=10.0s
+    assert _check_cylindrical_well_clear(
+        (50.0, 0.0, 60.0), (0.0, 0.0, -3.0), 20.0, 30.0, 120.0, 30.0
+    ) == (
+        False,
+        True,
+        10.0,
+    )
+    # Breach occurs strictly beyond horizon_s -> no breach within lookahead
+    b_now, b_pred, _ = _check_cylindrical_well_clear(
+        (50.0, 0.0, 90.0), (0.0, 0.0, -2.0), 15.0, 15.0, 120.0, 30.0
+    )
+    assert b_now is False and b_pred is False
+    # Diverging from outside cylinder -> no future breach
+    b_now, b_pred, _ = _check_cylindrical_well_clear(
+        (150.0, 0.0, 0.0), (20.0, 0.0, 0.0), 0.0, 30.0, 120.0, 30.0
+    )
+    assert b_now is False and b_pred is False
+
+
+def test_evaluate_envelope_forwards_50c_desert_derating_and_wind_direction_to_diversion() -> None:
+    airspace = _large_airspace()
+    # Reserve battery is 20%; 27.0% gives 7.0% budget.
+    # Pad at (-1000m, -50m) needs ~6.23% at 25C (reachable) vs ~7.35% at 50C (rejected!).
+    pose_tight = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=36.0,
+        heading_deg=0.0,
+        vy_mps=5.0,
+        battery_pct=27.0,
+    )
+    heli_pt = _geo_at(airspace.origin, 0.0, 1000.0)
+    heli = ObstacleTrack(
+        track_id="trk_desert_heli",
+        label="Low Patrol Helicopter",
+        category="manned_aircraft",
+        sensor_sources=["adsb"],
+        lat=heli_pt.lat,
+        lon=heli_pt.lon,
+        alt_m=38.0,
+        vy_mps=-45.0,
+        radius_m=5.0,
+    )
+    pad_west = LandingPad(
+        pad_id="ralp_desert_west",
+        name="Bhadla West RALP",
+        location=_geo_at(airspace.origin, -1000.0, -50.0),
+        available=True,
+        max_wind_mps=15.0,
+    )
+
+    state_25c = evaluate_envelope(
+        airspace,
+        pose_tight,
+        [heli],
+        landing_pads=[pad_west],
+        wind_mps=0.0,
+        ambient_temp_c=25.0,
+    )
+    assert state_25c.avoidance.action == "DIVERT_ALTERNATE_PAD"
+    assert state_25c.avoidance.target_lat == pad_west.location.lat
+
+    state_50c_tight = evaluate_envelope(
+        airspace,
+        pose_tight,
+        [heli],
+        landing_pads=[pad_west],
+        wind_mps=0.0,
+        ambient_temp_c=50.0,
+    )
+    assert state_50c_tight.avoidance.action == "HOLD_YIELD"
+
+    # With sufficient battery, 50C diversion succeeds and reports +18% derated battery cost
+    pose_rich = pose_tight.model_copy(update={"battery_pct": 60.0})
+    state_50c_rich = evaluate_envelope(
+        airspace,
+        pose_rich,
+        [heli],
+        landing_pads=[pad_west],
+        wind_mps=0.0,
+        ambient_temp_c=50.0,
+    )
+    assert state_50c_rich.avoidance.action == "DIVERT_ALTERNATE_PAD"
+    assert (
+        abs(
+            state_50c_rich.avoidance.extra_battery_pct
+            - round(state_25c.avoidance.extra_battery_pct * 1.18, 2)
+        )
+        <= 0.02
+    )
+
+    # Wind direction forwarding: wind from 270 deg (West) makes West headwind unreachable and East tailwind reachable
+    pad_east = LandingPad(
+        pad_id="ralp_desert_east",
+        name="Bhadla East RALP",
+        location=_geo_at(airspace.origin, 1000.0, -50.0),
+        available=True,
+        max_wind_mps=15.0,
+    )
+    state_wind = evaluate_envelope(
+        airspace,
+        pose_tight,
+        [heli],
+        landing_pads=[pad_west, pad_east],
+        wind_mps=10.0,
+        wind_from_deg=270.0,
+        ambient_temp_c=25.0,
+    )
+    assert state_wind.avoidance.action == "DIVERT_ALTERNATE_PAD"
+    assert state_wind.avoidance.target_lat == pad_east.location.lat
+    assert state_wind.avoidance.target_lon == pad_east.location.lon
+
+    with pytest.raises(ValueError, match="wind_from_deg"):
+        evaluate_envelope(airspace, pose_rich, [], wind_from_deg=float("nan"))
+    with pytest.raises(ValueError, match="ambient_temp_c"):
+        evaluate_envelope(airspace, pose_rich, [], ambient_temp_c=float("inf"))
+
+
+def test_diversion_rejects_traffic_conflicting_pad_and_picks_clear_pad() -> None:
+    airspace = _large_airspace()
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=36.0,
+        heading_deg=0.0,
+        vy_mps=5.0,
+        battery_pct=75.0,
+    )
+    heli_pt = _geo_at(airspace.origin, 0.0, 1000.0)
+    heli = ObstacleTrack(
+        track_id="trk_heli_div",
+        label="Low Patrol Helicopter",
+        category="manned_aircraft",
+        sensor_sources=["adsb"],
+        lat=heli_pt.lat,
+        lon=heli_pt.lon,
+        alt_m=38.0,
+        vy_mps=-45.0,
+        radius_m=5.0,
+    )
+
+    # Closer pad directly North (0, +150m) flies into the approaching helicopter's corridor;
+    # solver must reject it and choose the clear West pad (-220, -50).
+    pad_north_conflict = LandingPad(
+        pad_id="ralp_north_conflict",
+        name="North Runway Pad",
+        location=_geo_at(airspace.origin, 0.0, 150.0),
+        available=True,
+    )
+    pad_west_clear = LandingPad(
+        pad_id="ralp_west_clear",
+        name="West Clear RALP",
+        location=_geo_at(airspace.origin, -220.0, -50.0),
+        available=True,
+    )
+    state = evaluate_envelope(
+        airspace, pose, [heli], landing_pads=[pad_north_conflict, pad_west_clear]
+    )
+    assert state.avoidance.action == "DIVERT_ALTERNATE_PAD"
+    assert state.avoidance.target_lat == pad_west_clear.location.lat
+    assert state.avoidance.target_lon == pad_west_clear.location.lon
+
+    # Secondary obstacle hovering mid-leg to East pad (+200, 0) forces rejection of East pad -> picks West pad
+    pad_east_blocked = LandingPad(
+        pad_id="ralp_east_blocked",
+        name="East Pad Blocked By Crane",
+        location=_geo_at(airspace.origin, 200.0, 0.0),
+        available=True,
+    )
+    mid_crane_pt = _geo_at(airspace.origin, 100.0, 0.0)
+    mid_crane = ObstacleTrack(
+        track_id="trk_mid_crane",
+        label="East Corridor Crane",
+        category="crane",
+        lat=mid_crane_pt.lat,
+        lon=mid_crane_pt.lon,
+        alt_m=36.0,
+        radius_m=4.0,
+    )
+    state_sec = evaluate_envelope(
+        airspace, pose, [heli, mid_crane], landing_pads=[pad_east_blocked, pad_west_clear]
+    )
+    assert state_sec.avoidance.action == "DIVERT_ALTERNATE_PAD"
+    assert state_sec.avoidance.target_lat == pad_west_clear.location.lat
+
+    # When only traffic-conflicting pads exist, solver falls back to HOLD_YIELD
+    state_all_blocked = evaluate_envelope(
+        airspace, pose, [heli, mid_crane], landing_pads=[pad_north_conflict, pad_east_blocked]
+    )
+    assert state_all_blocked.avoidance.action == "HOLD_YIELD"
+
+
+def test_tactical_diversion_fallback_rejects_traffic_conflicting_pad() -> None:
+    airspace = _open_airspace(max_altitude_m=60.0)
+    # Walls block starboard/port lateral detours and ceiling blocks +10m vertical climb
+    nfz_right = NoFlyZone(
+        nfz_id="wall_e",
+        name="East Wall",
+        polygon=_rect_poly_enu(airspace.origin, 8.0, 24.0, -30.0, 30.0),
+        min_alt_m=0.0,
+        max_alt_m=100.0,
+        buffer_m=0.0,
+    )
+    nfz_left = NoFlyZone(
+        nfz_id="wall_w",
+        name="West Wall",
+        polygon=_rect_poly_enu(airspace.origin, -24.0, -8.0, -30.0, 30.0),
+        min_alt_m=0.0,
+        max_alt_m=100.0,
+        buffer_m=0.0,
+    )
+    airspace = airspace.model_copy(update={"no_fly_zones": [nfz_right, nfz_left]})
+    pose = DronePose(
+        lat=airspace.origin.lat,
+        lon=airspace.origin.lon,
+        alt_m=55.0,
+        heading_deg=0.0,
+        vy_mps=5.0,
+        battery_pct=85.0,
+    )
+    threat_pt = _geo_at(airspace.origin, 0.0, 22.0)
+    threat = ObstacleTrack(
+        track_id="trk_front_uav",
+        label="Corridor UAV",
+        category="uav",
+        lat=threat_pt.lat,
+        lon=threat_pt.lon,
+        alt_m=49.0,
+        vy_mps=-5.0,
+        radius_m=3.0,
+    )
+    # Pad North (0, +50m) flies straight through the oncoming UAV; Pad South (0, -60m) escapes away from it
+    pad_north = LandingPad(
+        pad_id="ralp_n",
+        name="North Pad",
+        location=_geo_at(airspace.origin, 0.0, 50.0),
+        available=True,
+    )
+    pad_south = LandingPad(
+        pad_id="ralp_s",
+        name="South Escape Pad",
+        location=_geo_at(airspace.origin, 0.0, -60.0),
+        available=True,
+    )
+    state = evaluate_envelope(airspace, pose, [threat], landing_pads=[pad_north, pad_south])
+    assert state.avoidance.deconfliction_mode == "TACTICAL"
+    assert state.avoidance.action == "DIVERT_ALTERNATE_PAD"
+    assert state.avoidance.target_lat == pad_south.location.lat
+
+
+def test_dji_osd_prefers_elevation_agl_over_wgs84_height_and_falls_back() -> None:
+    # Elevated site (e.g. 230m ASL terrain + 35m AGL -> height=265.0, elevation=35.0 -> alt_m=35.0)
+    elevated = pose_from_dji_osd(
+        {
+            "data": {
+                "latitude": 27.539,
+                "longitude": 71.915,
+                "height": 265.0,
+                "elevation": 35.0,
+                "attitude_head": 90.0,
+                "horizontal_speed": 6.0,
+                "vertical_speed": 0.0,
+                "battery": {"capacity_percent": 82},
+            }
+        }
+    )
+    assert elevated.alt_m == 35.0
+
+    # Zero relative elevation (on elevated takeoff pad) must not fall back to WGS84 height
+    on_pad = pose_from_dji_osd(
+        {"latitude": 27.539, "longitude": 71.915, "height": 230.0, "elevation": 0.0}
+    )
+    assert on_pad.alt_m == 0.0
+
+    # Negative relative elevation clamps to 0.0 without falling back to WGS84 height
+    below_takeoff = pose_from_dji_osd(
+        {"latitude": 27.539, "longitude": 71.915, "height": 228.5, "elevation": -1.5}
+    )
+    assert below_takeoff.alt_m == 0.0
+
+    # Fallback to height when elevation is missing or None
+    no_elev = pose_from_dji_osd({"latitude": 51.883, "longitude": 4.354, "height": 48.5})
+    assert no_elev.alt_m == 48.5
+    null_elev = pose_from_dji_osd(
+        {"latitude": 51.883, "longitude": 4.354, "elevation": None, "height": 48.5}
+    )
+    assert null_elev.alt_m == 48.5
+
+
+def test_fleet_deconfliction_avoids_nfz_blocked_altitude_layer_and_falls_back_to_hold() -> None:
+    airspace = _large_airspace(max_altitude_m=120.0)
+    # Overhead NFZ [55m..120m] over the conflict zone blocks climbing to 60m; solver must step down to 30m/45m
+    overhead_nfz = NoFlyZone(
+        nfz_id="overhead_corridor",
+        name="Helicopter Approach Shelf",
+        polygon=_rect_poly_enu(airspace.origin, -100.0, 150.0, -100.0, 100.0),
+        min_alt_m=55.0,
+        max_alt_m=120.0,
+        buffer_m=0.0,
+    )
+    airspace_overhead = airspace.model_copy(update={"no_fly_zones": [overhead_nfz]})
+    pt_b = _geo_at(airspace.origin, 20.0, 0.0)
+    drones = [
+        FleetDroneTrack(
+            drone_id="d_alpha",
+            dock_id="dock_1",
+            pose=DronePose(lat=airspace.origin.lat, lon=airspace.origin.lon, alt_m=45.0),
+        ),
+        FleetDroneTrack(
+            drone_id="d_bravo",
+            dock_id="dock_2",
+            pose=DronePose(lat=pt_b.lat, lon=pt_b.lon, alt_m=45.0),
+        ),
+    ]
+
+    res = evaluate_fleet_deconfliction(airspace_overhead, drones, vertical_sep_m=15.0)
+    assert res.status == "DECONFLICTING"
+    assert res.conflicts[0].recommended_action == "ALTITUDE_STRATIFY"
+    alt_a = res.altitude_assignments["d_alpha"]
+    alt_b = res.altitude_assignments["d_bravo"]
+    assert abs(alt_a - alt_b) >= 15.0
+    assert max(alt_a, alt_b) < 55.0
+    assert is_segment_geofence_safe(
+        airspace_overhead, airspace.origin, airspace.origin, 45.0, alt_a
+    )
+    assert is_segment_geofence_safe(airspace_overhead, pt_b, pt_b, 45.0, alt_b)
+
+    # NFZ sandwich [0..38m] + [52..120m] leaves only 14m NFZ-free vertical band (< 15m sep) -> HOLD_YIELD
+    lower_nfz = NoFlyZone(
+        nfz_id="ground_hazard",
+        name="Steam Plume Exclusion",
+        polygon=_rect_poly_enu(airspace.origin, -100.0, 150.0, -100.0, 100.0),
+        min_alt_m=0.0,
+        max_alt_m=38.0,
+        buffer_m=0.0,
+    )
+    tight_overhead = overhead_nfz.model_copy(update={"min_alt_m": 52.0})
+    airspace_sandwich = airspace.model_copy(update={"no_fly_zones": [lower_nfz, tight_overhead]})
+
+    res_hold = evaluate_fleet_deconfliction(airspace_sandwich, drones, vertical_sep_m=15.0)
+    assert res_hold.status == "DECONFLICTING"
+    assert res_hold.conflicts[0].recommended_action == "HOLD_YIELD"
+    assert res_hold.altitude_assignments["d_alpha"] == 45.0
+    assert res_hold.altitude_assignments["d_bravo"] == 45.0
+
+
+def test_fleet_deconfliction_avoids_third_drone_altitude_collision_and_falls_back_to_hold() -> None:
+    airspace = _large_airspace(max_altitude_m=120.0)
+    pt_b = _geo_at(airspace.origin, 20.0, 0.0)
+    pt_c = _geo_at(airspace.origin, 10.0, 0.0)
+
+    # Drones A and B conflict at 45m; non-conflicting 3rd drone C hovers overhead at 62m (> 15m above 45m).
+    # Naive stratification (45m/60m) would collide with C at 62m; solver must stratify downward to 30m/45m.
+    drone_a = FleetDroneTrack(
+        drone_id="d_a",
+        dock_id="dock_1",
+        pose=DronePose(lat=airspace.origin.lat, lon=airspace.origin.lon, alt_m=45.0),
+    )
+    drone_b = FleetDroneTrack(
+        drone_id="d_b",
+        dock_id="dock_2",
+        pose=DronePose(lat=pt_b.lat, lon=pt_b.lon, alt_m=45.0),
+    )
+    drone_c = FleetDroneTrack(
+        drone_id="d_c_overhead",
+        dock_id="dock_3",
+        pose=DronePose(lat=pt_c.lat, lon=pt_c.lon, alt_m=62.0),
+    )
+
+    res = evaluate_fleet_deconfliction(
+        airspace, [drone_a, drone_b, drone_c], horizontal_sep_m=40.0, vertical_sep_m=15.0
+    )
+    assert res.status == "DECONFLICTING"
+    assert len(res.conflicts) == 1
+    assert res.conflicts[0].recommended_action == "ALTITUDE_STRATIFY"
+    alt_a = res.altitude_assignments["d_a"]
+    alt_b = res.altitude_assignments["d_b"]
+    assert abs(alt_a - alt_b) >= 15.0
+    assert abs(alt_a - 62.0) > 15.0
+    assert abs(alt_b - 62.0) > 15.0
+    assert sorted([alt_a, alt_b]) == [30.0, 45.0]
+
+    # Add 4th non-conflicting drone D hovering below at 28m -> both climb (hits C at 62m) and descent (hits D at 28m) blocked!
+    drone_d = FleetDroneTrack(
+        drone_id="d_d_below",
+        dock_id="dock_4",
+        pose=DronePose(lat=pt_c.lat, lon=pt_c.lon, alt_m=28.0),
+    )
+    res_hold = evaluate_fleet_deconfliction(
+        airspace,
+        [drone_a, drone_b, drone_c, drone_d],
+        horizontal_sep_m=40.0,
+        vertical_sep_m=15.0,
+    )
+    assert res_hold.status == "DECONFLICTING"
+    assert len(res_hold.conflicts) == 1
+    assert res_hold.conflicts[0].recommended_action == "HOLD_YIELD"
+    assert res_hold.altitude_assignments["d_a"] == 45.0
+    assert res_hold.altitude_assignments["d_b"] == 45.0
