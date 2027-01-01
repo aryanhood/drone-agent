@@ -4,7 +4,10 @@
 
 Collision-avoidance module of the [SkyCrew](https://github.com/aryanhood/aryanhood-skycrew-platform) platform. Keeps drones clear of aircraft, cranes and no-fly zones in real time.
 
-![Avoidance in the SkyCrew console](https://raw.githubusercontent.com/aryanhood/aryanhood-skycrew-platform/main/assets/map_daa_zoom.png)
+<p>
+  <img src="assets/daa_envelope_zoom.png" width="49%" alt="4D obstacle avoidance envelope" />
+  <img src="assets/dock_first_diversion.png" width="49%" alt="Dock-first emergency diversion" />
+</p>
 
 ## Features
 
